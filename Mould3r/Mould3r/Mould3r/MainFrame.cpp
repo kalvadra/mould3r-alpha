@@ -1265,8 +1265,19 @@ void MainFrame::SetPerspective(Perspective which)
     if (m_btnExport)        m_btnExport->Show(preview);
     if (m_btnGenerateCasts) m_btnGenerateCasts->Show(casting);
     if (m_btnExportCasts)   m_btnExportCasts->Show(casting);
-    if (m_btnGenerate && m_btnGenerate->GetParent())
-        m_btnGenerate->GetParent()->Layout();
+
+    // Injection Setup: Prepare and Preview only. Swapping the fixture resets
+    // the generated mould, so it's a Prepare edit — in Preview the Fixture
+    // dropdown shows the fixture this mould was cut from, read-only.
+    if (m_injectionSetup) m_injectionSetup->Show(!casting);
+    if (m_fixtureChoice)
+    {
+        m_fixtureChoice->Enable(prepare);
+        m_fixtureChoice->SetToolTip(prepare
+            ? wxString("The mould fixture. Picking one replaces the current fixture.")
+            : wxString("The fixture this mould was generated with. Switch to Prepare to change it."));
+    }
+    LayoutRibbon();
 
     UpdatePerspectiveButtons();
 
@@ -1348,8 +1359,12 @@ void MainFrame::UpdatePerspectiveButtons()
 // ---------------------------------------------------------------------------
 wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
 {
-    auto* panel = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 48));
+    // 56px (was 48) so the Injection Setup section fits its area names,
+    // dropdown labels, dropdowns and bottom header; the min height below
+    // grows it further if the fonts need more.
+    auto* panel = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 56));
     panel->SetBackgroundColour(kRibbonBg);
+    m_ribbon = panel;
 
     auto* hSizer = new wxBoxSizer(wxHORIZONTAL);
 
@@ -1363,6 +1378,7 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
             auto* logo = new wxStaticBitmap(panel, wxID_ANY,
                 logoBndle.GetBitmapFor(panel));
             hSizer->Add(logo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
+            m_ribbonLogo = logo;   // LayoutRibbon drops it on a narrow window
         }
     }
 
@@ -1388,6 +1404,13 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     hSizer->Add(m_btnPreview, 0, wxEXPAND);
     hSizer->Add(m_btnCasting, 0, wxEXPAND);
 
+    // ---- Injection Setup (centre) ---------------------------------------------
+    // A fixed spacer (sized by LayoutRibbon so the section sits on the
+    // ribbon's centre line), the section, then the stretch that pushes the
+    // primary actions flush right.
+    m_ribbonCentreSpacer = hSizer->AddSpacer(0);
+    m_injectionSetup = BuildInjectionSetup(panel);
+    hSizer->Add(m_injectionSetup, 0, wxEXPAND);
     hSizer->AddStretchSpacer();
 
     // ---- Primary action (right-aligned) ------------------------------------
@@ -1449,6 +1472,8 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     hSizer->Add(btnExportCasts, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
 
     panel->SetSizer(hSizer);
+    panel->SetMinSize(wxSize(-1, std::max(56, hSizer->CalcMin().GetHeight())));
+    panel->Bind(wxEVT_SIZE, [this](wxSizeEvent&) { LayoutRibbon(); });
 
     // ---- Bind events -------------------------------------------------------
     Bind(wxEVT_BUTTON, &MainFrame::OnImport, this, ID_Import);
@@ -1474,6 +1499,7 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     Bind(wxEVT_BUTTON, &MainFrame::OnPlaceSprue, this, ID_PlaceSprue);
     Bind(wxEVT_BUTTON, &MainFrame::OnClearSprue, this, ID_ClearSprue);
     Bind(wxEVT_BUTTON, &MainFrame::OnEditSprue, this, ID_EditSprue);
+    Bind(wxEVT_BUTTON, &MainFrame::OnSelectInjectionPoint, this, ID_SelectInjectionPoint);
     Bind(wxEVT_BUTTON, &MainFrame::OnPlaceRunner, this, ID_PlaceRunner);
     Bind(wxEVT_BUTTON, &MainFrame::OnClearRunners, this, ID_ClearRunners);
     Bind(wxEVT_BUTTON, &MainFrame::OnPlaceGate, this, ID_PlaceGate);
@@ -1502,6 +1528,362 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     Bind(wxEVT_CHOICE, &MainFrame::OnExportModeChanged, this, ID_Export);
 
     return panel;
+}
+
+// ---------------------------------------------------------------------------
+// Injection Setup — the ribbon's centre section.
+//
+//   ┃ MACHINE                                                  ┆ FIXTURE            ┃
+//   ┃ Configuration  Injection Unit       Clamp      Ejection  ┆                    ┃
+//   ┃ [N/A      ▾]  [Buster Beagle M ▾]  [N/A    ▾] [N/A    ▾] ┆ [Parametric Box ▾] ┃
+//   ┃                          ╭─────────────────╮                                   ┃
+//   ┃                          │ Injection Setup │                                   ┃
+//
+// Vertical bars at both ends set it apart from the left (tabs) and right
+// (primary action) groups; a dimmer one splits the two areas. Injection Unit
+// lists Machines/Injection Units/*.inj (N/A first); Configuration, Clamp and
+// Ejection offer N/A alone until their formats exist. The folders are created
+// here so they're in place for users to fill.
+// ---------------------------------------------------------------------------
+namespace
+{
+    // Fixture dropdown keys for the two procedural boxes (no file behind them).
+    constexpr const char* kFixtureKeyParametric = "<<procedural:parametric>>";
+    constexpr const char* kFixtureKeyDynamic    = "<<procedural:dynamic>>";
+}
+
+wxPanel* MainFrame::BuildInjectionSetup(wxWindow* parent)
+{
+    AppPaths::EnsureMachineFolders();
+
+    auto* sec = new wxPanel(parent, wxID_ANY);
+    sec->SetBackgroundColour(kRibbonBg);
+
+    auto font = [](int pt, wxFontWeight w)
+    {
+        return wxFont(Style::Ui(pt), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, w, false, "Segoe UI");
+    };
+    auto text = [&](const wxString& s, const wxColour& c, int pt, wxFontWeight w)
+    {
+        auto* t = new wxStaticText(sec, wxID_ANY, s);
+        t->SetForegroundColour(c);
+        t->SetBackgroundColour(kRibbonBg);
+        t->SetFont(font(pt, w));
+        return t;
+    };
+    auto bar = [&](const wxColour& c)
+    {
+        auto* b = new wxPanel(sec, wxID_ANY, wxDefaultPosition, wxSize(1, -1));
+        b->SetBackgroundColour(c);
+        return b;
+    };
+
+    // One labelled dropdown: a small muted caption over the choice.
+    auto addDropdown = [&](wxSizer* row, const wxString& caption, int width,
+                           const wxString& tip) -> wxChoice*
+    {
+        auto* col = new wxBoxSizer(wxVERTICAL);
+        col->Add(text(caption, Style::TextMuted, 7, wxFONTWEIGHT_NORMAL), 0, wxBOTTOM, 1);
+        auto* c = new wxChoice(sec, wxID_ANY, wxDefaultPosition, wxSize(width, -1));
+        c->SetFont(font(8, wxFONTWEIGHT_NORMAL));
+        c->SetToolTip(tip);
+        col->Add(c, 0, wxEXPAND);
+        row->Add(col, 0, wxALIGN_BOTTOM | wxRIGHT, 8);
+        return c;
+    };
+
+    auto* areas = new wxBoxSizer(wxHORIZONTAL);
+
+    // ---- Machine area -------------------------------------------------------
+    {
+        auto* area = new wxBoxSizer(wxVERTICAL);
+        area->Add(text("MACHINE", Style::Accent, 7, wxFONTWEIGHT_BOLD), 0, wxBOTTOM, 1);
+        auto* row = new wxBoxSizer(wxHORIZONTAL);
+        m_configChoice = addDropdown(row, "Configuration", 92,
+            "A saved machine: an injection unit, clamp and ejection unit together "
+            "(library: Machines/Configurations).");
+        m_injUnitChoice = addDropdown(row, "Injection Unit", 128,
+            "The machine's injection unit (library: Machines/Injection Units).");
+        m_clampChoice = addDropdown(row, "Clamp", 72,
+            "The machine's clamp unit (library: Machines/Clamps).");
+        m_ejectionChoice = addDropdown(row, "Ejection", 72,
+            "The machine's ejection system (library: Machines/Ejection).");
+        // Configuration / Clamp / Ejection: N/A only until their formats exist.
+        // Injection Unit is filled by RefreshMachineChoices.
+        for (wxChoice* c : { m_configChoice, m_clampChoice, m_ejectionChoice })
+        {
+            c->Append("N/A");
+            c->SetSelection(0);
+        }
+        area->Add(row, 1, wxEXPAND);
+        areas->Add(area, 0, wxEXPAND | wxLEFT, 4);
+    }
+
+    areas->Add(bar(Style::Divider), 0, wxEXPAND | wxTOP | wxBOTTOM | wxRIGHT, 2);
+    areas->AddSpacer(8);
+
+    // ---- Fixture area -------------------------------------------------------
+    {
+        auto* area = new wxBoxSizer(wxVERTICAL);
+        area->Add(text("FIXTURE", Style::Accent, 7, wxFONTWEIGHT_BOLD), 0, wxBOTTOM, 1);
+        area->AddStretchSpacer(1);   // drop the dropdown to the machine row's line
+        m_fixtureChoice = new wxChoice(sec, wxID_ANY, wxDefaultPosition, wxSize(150, -1));
+        m_fixtureChoice->SetFont(font(8, wxFONTWEIGHT_NORMAL));
+        area->Add(m_fixtureChoice, 0, wxEXPAND);
+        areas->Add(area, 0, wxEXPAND | wxRIGHT, 4);
+    }
+
+    // ---- Areas over the section header ------------------------------------
+    auto* body = new wxBoxSizer(wxVERTICAL);
+    body->AddSpacer(3);
+    body->Add(areas, 1, wxEXPAND);
+    // Section label in a small rounded box (accent outline on the card fill)
+    // so it reads as the section's title, not another dropdown caption.
+    {
+        const wxString label = "Injection Setup";
+        auto* tag = new wxPanel(sec, wxID_ANY);
+        tag->SetBackgroundStyle(wxBG_STYLE_PAINT);
+        tag->SetFont(font(7, wxFONTWEIGHT_SEMIBOLD));
+        const wxSize ext = tag->GetTextExtent(label);
+        tag->SetMinSize(wxSize(ext.GetWidth() + 18, ext.GetHeight() + 4));
+        tag->Bind(wxEVT_PAINT, [tag, label](wxPaintEvent&)
+        {
+            wxAutoBufferedPaintDC dc(tag);
+            dc.SetBackground(wxBrush(kRibbonBg));
+            dc.Clear();
+            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+            if (!gc) return;
+            const wxSize sz = tag->GetClientSize();
+            gc->SetBrush(wxBrush(Style::CardBg));
+            gc->SetPen(wxPen(Style::Accent, 1));
+            gc->DrawRoundedRectangle(0.5, 0.5, sz.x - 1.0, sz.y - 1.0, 3.0);
+            gc->SetFont(tag->GetFont(), Style::TextPrimary);
+            double tw = 0.0, th = 0.0;
+            gc->GetTextExtent(label, &tw, &th);
+            gc->DrawText(label, (sz.x - tw) / 2.0, (sz.y - th) / 2.0);
+        });
+        body->Add(tag, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, 2);
+    }
+    body->AddSpacer(2);
+
+    // End bars in the accent tone (the ribbon's own underline colour) so they
+    // read as the section's edges; the area split stays the dimmer divider.
+    auto* outer = new wxBoxSizer(wxHORIZONTAL);
+    outer->Add(bar(Style::Accent), 0, wxEXPAND | wxTOP | wxBOTTOM | wxLEFT, 6);
+    outer->Add(body, 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
+    outer->Add(bar(Style::Accent), 0, wxEXPAND | wxTOP | wxBOTTOM | wxRIGHT, 6);
+    sec->SetSizer(outer);
+
+    m_fixtureChoice->Bind(wxEVT_CHOICE, &MainFrame::OnFixtureChoice, this);
+    m_injUnitChoice->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { UpdateInjectionUnitTip(); });
+
+    // A fixture saved in the Fixture Editor (its own window), or a fixture /
+    // machine file dropped into its folder by hand, appears once the user comes
+    // back to this window.
+    Bind(wxEVT_ACTIVATE, [this](wxActivateEvent& e)
+    {
+        if (e.GetActive())
+        {
+            RefreshFixtureChoice();
+            RefreshMachineChoices();
+        }
+        e.Skip();
+    });
+
+    RefreshMachineChoices();
+    RefreshFixtureChoice();
+    return sec;
+}
+
+void MainFrame::RefreshFixtureChoice()
+{
+    if (!m_fixtureChoice) return;
+    namespace fs = std::filesystem;
+
+    struct Item { wxString name; std::string key; };
+    std::vector<Item> files;
+    std::error_code ec;
+    const fs::path root = AppPaths::Fixtures();
+    if (fs::is_directory(root, ec))
+    {
+        for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        {
+            if (!it->is_regular_file(ec) || it->path().extension() != ".fixture") continue;
+            const std::string path = it->path().string();
+            FixtureDefinition def;
+            std::string err;
+            if (!FixtureFile::Load(path, def, err)) continue;   // unreadable: not offered
+            files.push_back({ AppPaths::ToWx(it->path().stem()), path });
+        }
+    }
+    std::sort(files.begin(), files.end(),
+        [](const Item& a, const Item& b) { return a.name.CmpNoCase(b.name) < 0; });
+
+    // Is `key` the current library fixture's file?
+    auto isCurrentFile = [this](const std::string& key)
+    {
+        if (m_fixtureDef.fixturePath.empty()) return false;
+        if (key == m_fixtureDef.fixturePath) return true;
+        std::error_code eq;
+        return fs::equivalent(key, m_fixtureDef.fixturePath, eq) && !eq;
+    };
+
+    m_fixtureChoice->Freeze();
+    m_fixtureChoice->Clear();
+    m_fixtureChoiceKeys.clear();
+    int select = wxNOT_FOUND;
+    auto add = [&](const wxString& name, const std::string& key, bool current)
+    {
+        if (current) select = (int)m_fixtureChoiceKeys.size();
+        m_fixtureChoice->Append(name);
+        m_fixtureChoiceKeys.push_back(key);
+    };
+
+    const bool library = m_fixtureDef.IsValid() && m_fixtureDef.kind == FixtureKind::Library;
+    add("Parametric Box", kFixtureKeyParametric,
+        m_fixtureDef.IsValid() && m_fixtureDef.kind == FixtureKind::Parametric);
+    add("Dynamic Box", kFixtureKeyDynamic,
+        m_fixtureDef.IsValid() && m_fixtureDef.kind == FixtureKind::Dynamic);
+    for (const Item& f : files)
+        add(f.name, f.key, library && select == wxNOT_FOUND && isCurrentFile(f.key));
+
+    // A library fixture from outside the fixtures folder (opened with a
+    // project, say) is still listed, so the dropdown never misreports it.
+    if (library && select == wxNOT_FOUND && !m_fixtureDef.fixturePath.empty())
+        add(AppPaths::ToWx(AppPaths::ToPath(wxString(m_fixtureDef.fixturePath)).stem()) + " (outside library)",
+            m_fixtureDef.fixturePath, true);
+
+    m_fixtureChoice->SetSelection(select);
+    m_fixtureChoice->Thaw();
+}
+
+void MainFrame::RefreshMachineChoices()
+{
+    if (!m_injUnitChoice) return;
+
+    // Keep the current unit (by file) across the rescan.
+    std::string keep;
+    if (const InjectionUnit* cur = GetSelectedInjectionUnit()) keep = cur->path;
+
+    m_injectionUnits = InjectionUnitFile::Scan(AppPaths::InjectionUnits().string());
+
+    m_injUnitChoice->Freeze();
+    m_injUnitChoice->Clear();
+    m_injUnitChoice->Append("N/A");
+    int select = 0;
+    for (size_t i = 0; i < m_injectionUnits.size(); ++i)
+    {
+        m_injUnitChoice->Append(wxString::FromUTF8(m_injectionUnits[i].name.c_str()));
+        if (!keep.empty() && m_injectionUnits[i].path == keep) select = (int)i + 1;
+    }
+    m_injUnitChoice->SetSelection(select);
+    m_injUnitChoice->Thaw();
+    UpdateInjectionUnitTip();
+}
+
+const InjectionUnit* MainFrame::GetSelectedInjectionUnit() const
+{
+    if (!m_injUnitChoice) return nullptr;
+    const int sel = m_injUnitChoice->GetSelection();
+    if (sel < 1 || sel > (int)m_injectionUnits.size()) return nullptr;   // 0 = N/A
+    return &m_injectionUnits[(size_t)sel - 1];
+}
+
+void MainFrame::UpdateInjectionUnitTip()
+{
+    if (!m_injUnitChoice) return;
+    const InjectionUnit* u = GetSelectedInjectionUnit();
+    if (!u)
+    {
+        m_injUnitChoice->SetToolTip(m_injectionUnits.empty()
+            ? wxString("The machine's injection unit. Add .inj files to Machines/Injection Units.")
+            : wxString("The machine's injection unit (library: Machines/Injection Units)."));
+        return;
+    }
+    auto num = [](const std::optional<double>& v, const char* fmt) -> wxString
+    {
+        return v ? wxString::Format(fmt, *v) : wxString("not specified");
+    };
+    wxString tip = wxString::FromUTF8(u->name.c_str());
+    if (!u->manufacturer.empty()) tip << "\n" << wxString::FromUTF8(u->manufacturer.c_str());
+    tip << "\nMax shot volume: " << num(u->maxVolumeCm3, "%.4g")
+        << (u->maxVolumeCm3 ? wxString::FromUTF8(" cm\xC2\xB3") : wxString())
+        << "\nMax pressure: " << num(u->maxPressureMPa, "%.4g")
+        << (u->maxPressureMPa ? wxString(" MPa") : wxString())
+        << "\nMax temperature: " << num(u->maxTemperatureC, "%.4g")
+        << (u->maxTemperatureC ? wxString::FromUTF8(" \xC2\xB0" "C") : wxString());
+    m_injUnitChoice->SetToolTip(tip);
+}
+
+void MainFrame::OnFixtureChoice(wxCommandEvent&)
+{
+    const int sel = m_fixtureChoice ? m_fixtureChoice->GetSelection() : wxNOT_FOUND;
+    if (sel < 0 || sel >= (int)m_fixtureChoiceKeys.size()) return;
+    const std::string key = m_fixtureChoiceKeys[(size_t)sel];
+
+    FixtureDefinition fixture;
+    if (key == kFixtureKeyParametric || key == kFixtureKeyDynamic)
+    {
+        // Same prompt the fixture picker shows for a new procedural box.
+        fixture.kind = (key == kFixtureKeyParametric) ? FixtureKind::Parametric : FixtureKind::Dynamic;
+        fixture.allowPerimeterInjection = true;
+        ProceduralFixtureDialog dlg(this, fixture);
+        if (dlg.ShowModal() != wxID_OK)
+        {
+            RefreshFixtureChoice();   // back on the current fixture
+            return;
+        }
+        if (fixture.kind == FixtureKind::Parametric)
+            fixture.parametric = dlg.GetParametric();
+        else
+            fixture.dynamic = dlg.GetDynamic();
+        fixture.topInjection = dlg.GetTopInjection();
+        fixture.allowPerimeterInjection = dlg.GetAllowPerimeterInjection();
+    }
+    else
+    {
+        std::string error;
+        if (!FixtureFile::Load(key, fixture, error))
+        {
+            wxMessageBox(wxString::FromUTF8(error.c_str()), "Fixture", wxOK | wxICON_ERROR, this);
+            RefreshFixtureChoice();
+            return;
+        }
+    }
+    ApplyChosenFixture(fixture);   // ends in LoadFixtureIntoScene -> RefreshFixtureChoice
+}
+
+void MainFrame::LayoutRibbon()
+{
+    if (!m_ribbon || !m_ribbonCentreSpacer) return;
+    wxSizer* sizer = m_ribbon->GetSizer();
+    if (!sizer) return;
+
+    m_ribbonCentreSpacer->SetMinSize(wxSize(0, 0));
+
+    // On a window too narrow for everything (e.g. the default 1200px with the
+    // section showing), drop the logo before anything collides; bring it back
+    // once there's room. Measured without toggling it, so nothing flickers.
+    if (m_ribbonLogo)
+    {
+        const int logoW = m_ribbonLogo->GetBestSize().GetWidth() + 16;   // + its right border
+        const int needWithLogo = sizer->CalcMin().GetWidth() + (m_ribbonLogo->IsShown() ? 0 : logoW);
+        const bool fits = needWithLogo <= m_ribbon->GetClientSize().GetWidth();
+        if (fits != m_ribbonLogo->IsShown()) m_ribbonLogo->Show(fits);
+    }
+
+    m_ribbon->Layout();
+    if (!m_injectionSetup || !m_injectionSetup->IsShown() || !m_btnCasting) return;
+
+    // With the spacer at zero, the stretch holds all the free room; move as
+    // much of it as centring needs in front of the section.
+    const int ribbonW = m_ribbon->GetClientSize().GetWidth();
+    const int freeW = std::max(0, ribbonW - sizer->CalcMin().GetWidth());
+    const int leftEnd = m_btnCasting->GetRect().GetRight() + 1;
+    const int sectionW = m_injectionSetup->GetSize().GetWidth();
+    const int want = (ribbonW - sectionW) / 2 - leftEnd;
+    m_ribbonCentreSpacer->SetMinSize(wxSize(std::clamp(want, 0, freeW), 0));
+    m_ribbon->Layout();
 }
 
 wxPanel* MainFrame::CreateSidePanel(wxWindow* parent)
@@ -1598,6 +1980,7 @@ void MainFrame::SetActiveTool(TransformMode mode)
     case TransformMode::PlaceEjector:  activeId = ID_PlaceEjector;      break;
     case TransformMode::PlaceInsert:   activeId = ID_PlaceInsert;       break;
     case TransformMode::PlaceIndexer:  activeId = ID_PlaceIndexer;      break;
+    case TransformMode::SelectInjectionPoint: activeId = ID_SelectInjectionPoint; break;
     case TransformMode::AlignFace:     activeId = ID_ToolAlignFace;     break;
     case TransformMode::AlignMidplane: activeId = ID_ToolAlignMidplane; break;
     default:                                                            break;
@@ -1631,6 +2014,8 @@ void MainFrame::UpdateCanvasToast(TransformMode mode)
         m_canvasToast->ShowMessage("Select face to align with the parting plane.");
     else if (mode == TransformMode::AlignMidplane)
         m_canvasToast->ShowMessage("Select two faces to align the midplane with the parting plane.");
+    else if (mode == TransformMode::SelectInjectionPoint)
+        m_canvasToast->ShowMessage("Select an injection point for the sprue");
     else
         m_canvasToast->HideToast();
 
@@ -2030,8 +2415,8 @@ void MainFrame::UpdateSprueEditToolbar()
     {
         m_sprueEditToolbar->Configure(
             m_canvas->CanMoveSprue(),
-            m_canvas->HasInjectionChoices() || m_canvas->AllowsPerimeterInjection() ||
-                m_canvas->AllowsTopInjection(),
+            m_canvas->HasSprueForEdit(),
+            m_canvas->IsActiveSprueRadial(),
             m_canvas->GetSprueEditTool());
         if (!m_sprueEditToolbar->IsShown())
             m_sprueEditToolbar->Show();
@@ -2514,9 +2899,9 @@ void MainFrame::OnEditSprue(wxCommandEvent&)
 {
     if (!m_canvas) return;
 
-    // Enter the Edit Sprue environment (floating toolbar with Move + Select
-    // Injection Point). Worth opening only when there's something to edit: a
-    // placed sprue to move, or a choice of injection points to switch between.
+    // Enter the Edit Sprue environment (floating toolbar: Move). It edits the
+    // placed sprue's path, so it opens only once there is a sprue. Choosing the
+    // injection point is the card's own "Select Injection Point" button.
     // Toggle back out if already in it.
     if (m_canvas->GetTransformMode() == TransformMode::EditSprue)
     {
@@ -2524,11 +2909,30 @@ void MainFrame::OnEditSprue(wxCommandEvent&)
         return;
     }
 
-    if (!m_canvas->HasSprueForEdit() && !m_canvas->HasInjectionChoices() &&
-        !m_canvas->AllowsPerimeterInjection() && !m_canvas->AllowsTopInjection())
+    if (!m_canvas->HasSprueForEdit())
         return;   // nothing to edit
 
     SetActiveTool(TransformMode::EditSprue);
+}
+
+void MainFrame::OnSelectInjectionPoint(wxCommandEvent&)
+{
+    if (!m_canvas) return;
+
+    // Toggle: a second press leaves the mode without picking.
+    if (m_canvas->GetTransformMode() == TransformMode::SelectInjectionPoint)
+    {
+        SetActiveTool(TransformMode::Select);
+        return;
+    }
+
+    // Something to pick: fixed injection points, the fixture perimeter, or the
+    // top plane. A pick activates the point and (re)places the sprue there.
+    if (!m_canvas->HasInjectionChoices() && !m_canvas->AllowsPerimeterInjection() &&
+        !m_canvas->AllowsTopInjection())
+        return;
+
+    SetActiveTool(TransformMode::SelectInjectionPoint);
 }
 
 // ---------------------------------------------------------------------------
@@ -3101,8 +3505,10 @@ void MainFrame::LoadFixtureIntoScene(const FixtureDefinition& fixture)
 
     // Every fixture-kind change funnels through here (change / edit / new /
     // startup prompt / project load), and each site sets m_fixtureDef before
-    // calling. Sync the Casting tab's enabled state to the new kind.
+    // calling. Sync the Casting tab's enabled state to the new kind, and the
+    // ribbon's Fixture dropdown to the new fixture.
     RefreshCastingAvailability();
+    RefreshFixtureChoice();
 }
 
 void MainFrame::OnChangeFixture(wxCommandEvent&)
@@ -3115,7 +3521,11 @@ void MainFrame::OnChangeFixture(wxCommandEvent&)
     if (dlg.ShowModal() != wxID_OK)
         return;
 
-    FixtureDefinition fixture = dlg.GetFixture();
+    ApplyChosenFixture(dlg.GetFixture());
+}
+
+void MainFrame::ApplyChosenFixture(const FixtureDefinition& fixture)
+{
     // Procedural fixtures have no path — don't overwrite the remembered library
     // fixture with an empty string. Project save persists procedural fixtures.
     if (!fixture.fixturePath.empty())
@@ -3370,6 +3780,7 @@ void MainFrame::ApplyHistoryEntry(const History::Entry& e)
         // tab follows the fixture kind, and a mould generated against the
         // other fixture no longer applies.
         RefreshCastingAvailability();
+        RefreshFixtureChoice();
         m_mouldState = MouldState::NeverGenerated;
     }
 }
@@ -4584,6 +4995,15 @@ void MainFrame::OnGenerateMould(wxCommandEvent&)
             // part midplane meshes (built in Preview at the target tri area).
             const std::vector<Flow::PartSurface> partSurfaces = m_canvas->BuildPartSurfaces();
             shot.partSurfaces = &partSurfaces;
+            // ...and the simulation copy: the same parts with every insert's
+            // true body cut out (the melt never fills an insert). The design
+            // checks keep the raw model surfaces above.
+            std::vector<Flow::PartSurface> simPartSurfaces;
+            {
+                wxBusyCursor busy;   // a Manifold cut per part an insert touches
+                simPartSurfaces = m_canvas->BuildSimPartSurfaces();
+            }
+            shot.simPartSurfaces = &simPartSurfaces;
             // Which mould kind produced this run — the preview locks cast
             // generation to procedural (Parametric / Dynamic) moulds.
             shot.mouldKind = m_fixtureDef.kind;
@@ -4924,6 +5344,14 @@ wxPanel* MainFrame::CreateSpruesContent(wxWindow* parent)
     btnPlace->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
         wxFONTWEIGHT_SEMIBOLD, false, "Segoe UI"));
     sizer->Add(btnPlace, 0, wxEXPAND | wxLEFT | wxRIGHT, 12);
+    sizer->AddSpacer(6);
+
+    // Select Injection Point — a mode, so it's built like the other cards'
+    // Place buttons (same look; highlighted while the mode is active, driven
+    // by SetActiveTool). One pick, then back to Select.
+    auto* btnSelectIp = MakePlaceButton(panel, ID_SelectInjectionPoint, "Select Injection Point");
+    btnSelectIp->SetToolTip("Pick the injection point the sprue is fed from.");
+    sizer->Add(btnSelectIp, 0, wxEXPAND | wxLEFT | wxRIGHT, 12);
     sizer->AddSpacer(6);
 
     auto* actionGrid = new wxGridSizer(1, 3, 0, 4);

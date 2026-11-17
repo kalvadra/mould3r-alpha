@@ -1,0 +1,23 @@
+# Mould3r injection unit (.inj)
+# Every value is optional: leave it blank if the spec sheet doesn't give it.
+# Each number has one fixed unit, shown in its comment; convert spec-sheet
+# figures to it (a plunger force rating -> pressure = force / plunger area).
+
+[injection_unit]
+version = 1
+
+# Model name, as listed in Injection Setup (blank = file name)
+name = Buster Beagle Mk 1
+# Maker of the unit
+manufacturer = Buster Beagle
+
+# Spec sheet: 1 in³ shot volume, 400 lbf injection force, 300 °C.
+#   max_volume   = 1 in³ = 16.387 cm³
+#   max_pressure = 400 lbf on a 3/4 in plunger (0.4418 in²) = 905.4 psi = 6.243 MPa
+
+# Maximum shot volume [cm³]
+max_volume = 16.3871
+# Maximum injection pressure on the melt [MPa]
+max_pressure = 6.24262
+# Maximum melt temperature [°C]
+max_temperature = 300

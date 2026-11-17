@@ -147,99 +147,7 @@ TopoDS_Shape FileImporter::BuildFacetedShape(const std::vector<float>& verts,
 }
 
 // ---------------------------------------------------------------------------
-// STEP
-// ---------------------------------------------------------------------------
-FileImporter::ImportResult FileImporter::ImportSTEP(const std::string& path,
-    double linearDeflection,
-    double angularDeflection)
-{
-    ImportResult result;
-
-    STEPControl_Reader reader;
-    const IFSelect_ReturnStatus stat = reader.ReadFile(path.c_str());
-    if (stat != IFSelect_RetDone) {
-        result.error = "STEP read failed (ReadFile).";
-        return result;
-    }
-
-    reader.TransferRoots();
-    TopoDS_Shape shape = reader.OneShape();
-    if (shape.IsNull()) {
-        result.error = "STEP transfer produced null shape.";
-        return result;
-    }
-
-    // Tessellate (triangulate) the shape
-    BRepMesh_IncrementalMesh mesher(shape, linearDeflection, false, angularDeflection, true);
-
-    // For now: build one combined mesh. (Later you can split by solids/labels/materials.)
-    MeshData mesh;
-    mesh.aabbMin = glm::vec3(std::numeric_limits<float>::infinity());
-    mesh.aabbMax = glm::vec3(-std::numeric_limits<float>::infinity());
-
-    // We'll append vertices and indices per face.
-    // Each face triangulation has its own local node list; we map them into global indices.
-    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
-    {
-        const TopoDS_Face face = TopoDS::Face(ex.Current());
-
-        TopLoc_Location loc;
-
-        Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
-        if (tri.IsNull())
-            continue;
-
-        const gp_Trsf tr = loc.Transformation();
-
-        // Base vertex index for this face in the combined buffer
-        const uint32_t baseIndex = static_cast<uint32_t>(mesh.vertices.size() / 3);
-
-        // Add nodes (1-based OCC arrays)
-        for (int i = 1; i <= tri->NbNodes(); ++i)
-        {
-            gp_Pnt p = tri->Node(i);
-            p.Transform(tr);
-
-            glm::vec3 pos((float)p.X(), (float)p.Y(), (float)p.Z());
-            UpdateAABB(mesh.aabbMin, mesh.aabbMax, pos);
-
-            mesh.vertices.push_back(pos.x);
-            mesh.vertices.push_back(pos.y);
-            mesh.vertices.push_back(pos.z);
-        }
-
-        // Add triangles
-        for (int t = 1; t <= tri->NbTriangles(); ++t)
-        {
-            Poly_Triangle triangle = tri->Triangle(t);
-
-            int n1, n2, n3;
-            triangle.Get(n1, n2, n3);
-
-            mesh.indices.push_back(baseIndex + (uint32_t)(n1 - 1));
-            mesh.indices.push_back(baseIndex + (uint32_t)(n2 - 1));
-            mesh.indices.push_back(baseIndex + (uint32_t)(n3 - 1));
-        }
-    }
-
-    if (mesh.vertices.empty() || mesh.indices.empty()) {
-        result.error = "No triangulation data found. Try different mesh deflection or check file.";
-        return result;
-    }
-
-    // STEP brings its own native BREP — no faceting needed.
-    result.shape = shape;
-    result.hasShape = true;
-    result.shapeIsClosedSolid = (shape.ShapeType() == TopAbs_SOLID ||
-                                 shape.ShapeType() == TopAbs_COMPSOLID ||
-                                 shape.ShapeType() == TopAbs_COMPOUND);
-
-    result.meshes.push_back(std::move(mesh));
-    return result;
-}
-
-// ---------------------------------------------------------------------------
-// STL
+// Shared vertex weld (STEP shared-edge nodes, STL's repeated corners)
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -300,6 +208,120 @@ namespace {
         lookup.emplace(k, idx);
         return idx;
     }
+} // namespace
+
+// ---------------------------------------------------------------------------
+// STEP
+// ---------------------------------------------------------------------------
+FileImporter::ImportResult FileImporter::ImportSTEP(const std::string& path,
+    double linearDeflection,
+    double angularDeflection)
+{
+    ImportResult result;
+
+    STEPControl_Reader reader;
+    const IFSelect_ReturnStatus stat = reader.ReadFile(path.c_str());
+    if (stat != IFSelect_RetDone) {
+        result.error = "STEP read failed (ReadFile).";
+        return result;
+    }
+
+    reader.TransferRoots();
+    TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull()) {
+        result.error = "STEP transfer produced null shape.";
+        return result;
+    }
+
+    // Tessellate (triangulate) the shape
+    BRepMesh_IncrementalMesh mesher(shape, linearDeflection, false, angularDeflection, true);
+
+    // For now: build one combined mesh. (Later you can split by solids/labels/materials.)
+    MeshData mesh;
+    mesh.aabbMin = glm::vec3(std::numeric_limits<float>::infinity());
+    mesh.aabbMax = glm::vec3(-std::numeric_limits<float>::infinity());
+
+    // One shared-vertex mesh for the whole shape, wound outward:
+    //
+    //  * WINDING. OCC stores each face's triangulation in the face's own
+    //    (surface) sense. A REVERSED face — holes, bosses, most faces a CAD
+    //    boolean produced — has its outward normal opposite that sense, and a
+    //    mirrored sub-location (a mirrored assembly instance) flips it again.
+    //    Each face is emitted flipped exactly when one of the two holds, so
+    //    every triangle faces out of the solid. Before this, reversed faces
+    //    were wound inward: they lit from the inside, flipped the normals
+    //    Align Midplane reads, and made the mesh fail as a Manifold solid.
+    //    (Same rule as GenerateMould's half tessellation.)
+    //
+    //  * WELD. Every face has its own node list, so the nodes along a shared
+    //    edge were duplicated per face. They're welded on the same 1e-5 mm
+    //    grid STL import uses, so adjacent faces share vertices: smooth
+    //    shading across tangent face boundaries (the crease split still keeps
+    //    real edges sharp), and triangle adjacency that crosses face borders.
+    //    Triangle count and order are unchanged.
+    std::unordered_map<VertexKey, uint32_t, VertexKeyHash> weld;
+    std::vector<uint32_t> nodeMap;
+
+    for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More(); ex.Next())
+    {
+        const TopoDS_Face face = TopoDS::Face(ex.Current());
+
+        TopLoc_Location loc;
+
+        Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
+        if (tri.IsNull())
+            continue;
+
+        const gp_Trsf tr = loc.Transformation();
+        const bool faceReversed = (face.Orientation() == TopAbs_REVERSED);
+        const bool locMirrored = (tr.VectorialPart().Determinant() < 0.0);
+        const bool flip = (faceReversed != locMirrored);
+
+        // Add nodes (1-based OCC arrays), welded into the combined buffer.
+        nodeMap.assign((size_t)tri->NbNodes() + 1, 0u);
+        for (int i = 1; i <= tri->NbNodes(); ++i)
+        {
+            gp_Pnt p = tri->Node(i);
+            p.Transform(tr);
+            nodeMap[(size_t)i] = AddDeduped(mesh.vertices, weld, mesh.aabbMin, mesh.aabbMax,
+                                            (float)p.X(), (float)p.Y(), (float)p.Z());
+        }
+
+        // Add triangles
+        for (int t = 1; t <= tri->NbTriangles(); ++t)
+        {
+            Poly_Triangle triangle = tri->Triangle(t);
+
+            int n1, n2, n3;
+            triangle.Get(n1, n2, n3);
+            if (flip) std::swap(n2, n3);
+
+            mesh.indices.push_back(nodeMap[(size_t)n1]);
+            mesh.indices.push_back(nodeMap[(size_t)n2]);
+            mesh.indices.push_back(nodeMap[(size_t)n3]);
+        }
+    }
+
+    if (mesh.vertices.empty() || mesh.indices.empty()) {
+        result.error = "No triangulation data found. Try different mesh deflection or check file.";
+        return result;
+    }
+
+    // STEP brings its own native BREP — no faceting needed.
+    result.shape = shape;
+    result.hasShape = true;
+    result.shapeIsClosedSolid = (shape.ShapeType() == TopAbs_SOLID ||
+                                 shape.ShapeType() == TopAbs_COMPSOLID ||
+                                 shape.ShapeType() == TopAbs_COMPOUND);
+
+    result.meshes.push_back(std::move(mesh));
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// STL
+// ---------------------------------------------------------------------------
+namespace {
 
     // Detect binary STL: file size exactly matches 84 + 50 * triCount.
     // (ASCII STL rarely hits that size by accident.)

@@ -116,7 +116,7 @@ bool PreviewPanel::BuildVolumeSurface(bool fullShot, TetMesh::Surface& surface, 
         // Every moulded part's own surface (world space, captured at Generate
         // Mould), in one job: fTetWild fills each closed component. Welded
         // per part so parts that touch stay separate volumes.
-        for (const Flow::PartSurface& ps : m_partSurfaces)
+        for (const Flow::PartSurface& ps : m_simPartSurfaces)
         {
             if (ps.xyz.size() < 9 || ps.indices.size() < 3) continue;
             const TetMesh::Surface one = TetMesh::WeldSurface(ps.xyz.data(), ps.xyz.size() / 3, 3,
@@ -129,7 +129,7 @@ bool PreviewPanel::BuildVolumeSurface(bool fullShot, TetMesh::Surface& surface, 
         }
         if (surface.TriangleCount() < 4)
         {
-            why = m_partSurfaces.empty()
+            why = m_simPartSurfaces.empty()
                 ? "There are no part cavities to mesh. Generate the mould first (or tick "
                   "\"Simulate full shot volume\" to mesh the shot)."
                 : "The part surfaces are empty.";
@@ -164,7 +164,7 @@ double PreviewPanel::ThinWallMm(bool fullShot)
     // winding, which FlowMesh reads as outward.
     std::vector<float> pn;
     std::vector<unsigned int> idx;
-    for (const Flow::PartSurface& ps : m_partSurfaces)
+    for (const Flow::PartSurface& ps : m_simPartSurfaces)
     {
         for (size_t t = 0; t + 2 < ps.indices.size(); t += 3)
         {
@@ -373,7 +373,7 @@ void PreviewPanel::TagVolumeBoundary()
         std::vector<float> pxyz;
         std::vector<unsigned int> pidx;
         std::vector<glm::vec3> pn;
-        for (const Flow::PartSurface& ps : m_partSurfaces)
+        for (const Flow::PartSurface& ps : m_simPartSurfaces)
         {
             if (ps.xyz.size() < 9 || ps.indices.size() < 3) continue;
             const unsigned int base = (unsigned int)(pxyz.size() / 3);
@@ -648,12 +648,12 @@ void PreviewPanel::Run3DFlow()
     if (m_fill3d.pack.ran)
     {
         m_fill3dPartEjectS = m_fill3d.pack.ejectS;
-        if (V.fullShot && !m_partSurfaces.empty())
+        if (V.fullShot && !m_simPartSurfaces.empty())
         {
             std::vector<float> pxyz;
             std::vector<unsigned int> pidx;
             std::vector<glm::vec3> pn;
-            for (const Flow::PartSurface& ps : m_partSurfaces)
+            for (const Flow::PartSurface& ps : m_simPartSurfaces)
             {
                 if (ps.xyz.size() < 9 || ps.indices.size() < 3) continue;
                 const unsigned int base = (unsigned int)(pxyz.size() / 3);
@@ -1076,7 +1076,41 @@ ResultsDetails::Report PreviewPanel::BuildFlow3DReport(const wxString& verdict, 
     if (V.wallMm > 0.0 && st.meanEdgeMm > 0.0)
         mesh.Add({ "Elements across the thin wall", wxString::Format("%.1f", V.wallMm / st.meanEdgeMm) });
     mesh.Add({ "Surface envelope", wxString::Format("%.3g mm", V.epsMm) });
+
+    // Inserts: the melt never fills them, so their true bodies are cut out of
+    // the domain (cavities: GLCanvas::BuildSimPartSurfaces; full shot: the
+    // shot's own insert cut at Generate Mould).
+    std::vector<std::string> insertWarnings, insertNotes;
+    int insertsCut = 0;
+    double insertRemoved = 0.0;
+    if (!V.fullShot)
+    {
+        for (const Flow::PartSurface& ps : m_simPartSurfaces)
+        {
+            insertsCut += ps.insertsCut;
+            insertRemoved += ps.insertRemovedMm3;
+            for (const std::string& w : ps.insertWarnings) insertWarnings.push_back(ps.label + ": " + w);
+            for (const std::string& w : ps.insertNotes) insertNotes.push_back(ps.label + ": " + w);
+        }
+        if (m_insertCount > 0 || insertsCut > 0 || !insertWarnings.empty() || !insertNotes.empty())
+            mesh.Add({ "Inserts cut out of the parts",
+                       wxString::Format("%d of %d", insertsCut, std::max(m_insertCount, insertsCut)) },
+                     insertWarnings.empty() ? Status::None : Status::Warn);
+    }
+    else if (m_insertCount > 0)
+        mesh.Add({ "Inserts", wxString::Format("%d, cut out of the shot at Generate Mould", m_insertCount) });
     R.tables.push_back(mesh);
+
+    if (!insertWarnings.empty() || !insertNotes.empty())
+    {
+        RD::Table it("Mesh", { "Insert" });
+        it.title = "Inserts";
+        for (const std::string& w : insertWarnings) it.Add({ wxString::FromUTF8(w.c_str()) }, Status::Warn);
+        for (const std::string& w : insertNotes) it.Add({ wxString::FromUTF8(w.c_str()) }, Status::Info);
+        it.note = "An insert that isn't cut leaves its volume in the mesh as plastic, which adds fill "
+                  "volume and can hide a weld line or hesitation around it.";
+        R.tables.push_back(it);
+    }
 
     // Volume
     RD::Table vol("Mesh");
@@ -1086,6 +1120,9 @@ ResultsDetails::Report PreviewPanel::BuildFlow3DReport(const wxString& verdict, 
     const Status vs = std::fabs(diff) > 5.0 ? Status::Fail : std::fabs(diff) > 2.0 ? Status::Warn : Status::Pass;
     vol.Add({ "Mesh volume", wxString::Format("%.2f", st.volumeMm3) + mm3, wxString::Format("%+.3f%%", diff) }, vs);
     vol.Add({ "Source surface volume", wxString::Format("%.2f", V.sourceVolMm3) + mm3, "" });
+    if (!V.fullShot && insertRemoved > 0.0)
+        vol.Add({ "Removed by inserts (before meshing)", wxString::Format("%.2f", insertRemoved) + mm3,
+                  wxString::Format("%.2f%% of the parts", 100.0 * insertRemoved / (V.sourceVolMm3 + insertRemoved)) });
     if (V.fullShot && m_shotVolumeMm3 > 0.0)
         vol.Add({ "Shot at Generate Mould", wxString::Format("%.2f", m_shotVolumeMm3) + mm3,
                   wxString::Format("%+.3f%%", 100.0 * (st.volumeMm3 / m_shotVolumeMm3 - 1.0)) });

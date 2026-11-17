@@ -63,6 +63,29 @@ namespace AppPaths
 
     inline std::filesystem::path Fixtures() { return UserData() / "fixtures"; }
 
+    // Machine libraries for the ribbon's Injection Setup: one folder per
+    // machine element, beside the fixtures (same root on both platforms).
+    // Injection units are *.inj files (InjectionUnitFile.h); the clamp,
+    // ejection and configuration formats are still to be defined, so for now
+    // those folders are only created and their dropdowns offer N/A alone.
+    inline std::filesystem::path Machines()        { return UserData() / "Machines"; }
+    inline std::filesystem::path InjectionUnits()  { return Machines() / "Injection Units"; }
+    inline std::filesystem::path Clamps()          { return Machines() / "Clamps"; }
+    inline std::filesystem::path EjectionSystems() { return Machines() / "Ejection"; }
+    // A configuration = an injection unit + clamp + ejection unit, saved together.
+    inline std::filesystem::path Configurations()  { return Machines() / "Configurations"; }
+
+    // Create the machine library folders if missing. Never throws; a folder
+    // that can't be created (read-only install) just stays absent.
+    inline void EnsureMachineFolders()
+    {
+        for (const auto& dir : { InjectionUnits(), Clamps(), EjectionSystems(), Configurations() })
+        {
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+        }
+    }
+
     inline void PrepareUserData()
     {
 #ifdef __APPLE__

@@ -241,6 +241,7 @@
     <ClCompile Include="CanvasToast.cpp" />
     <ClCompile Include="TransformPanel.cpp" />
     <ClCompile Include="SprueEditToolbar.cpp" />
+    <ClCompile Include="InjectionUnitFile.cpp" />
     <ClCompile Include="PerspectiveButton.cpp" />
     <ClCompile Include="VentEditToolbar.cpp" />
     <ClCompile Include="ScaleDialog.cpp" />
@@ -317,6 +318,7 @@
     <ClInclude Include="TransformPanel.h" />
     <ClInclude Include="TransformSession.h" />
     <ClInclude Include="SprueEditToolbar.h" />
+    <ClInclude Include="InjectionUnitFile.h" />
     <ClInclude Include="PerspectiveButton.h" />
     <ClInclude Include="VentEditToolbar.h" />
     <ClInclude Include="ScaleDialog.h" />

@@ -12,13 +12,10 @@
 static constexpr int kBarH = 90;
 static constexpr int kPad = 12;
 
-// Two cells laid out left to right, bar width derived from the run so the two
-// can't drift apart:
-//   pad | Move 70 +8 | Select Injection Point 168 | pad
+// One cell (Move) at the left. The bar keeps a fixed width so the header's
+// title and status line have room beside each other.
 static constexpr int kMoveW = 70;
-static constexpr int kMoveGap = 8;
-static constexpr int kSelectW = 168;
-static constexpr int kBarW = kPad + kMoveW + kMoveGap + kSelectW + kPad;
+static constexpr int kBarW = 220;
 
 // Corner radius shared by the painted card outline and the window shape, so the
 // clip and the border coincide.
@@ -84,11 +81,12 @@ void SprueEditToolbar::OnSize(wxSizeEvent& evt)
     evt.Skip();
 }
 
-void SprueEditToolbar::Configure(bool hasRadialSprue, bool canSelectIp,
+void SprueEditToolbar::Configure(bool canMove, bool hasSprue, bool radial,
     SprueEditTool tool)
 {
-    m_hasRadialSprue = hasRadialSprue;
-    m_canSelectIp = canSelectIp;
+    m_canMove = canMove;
+    m_hasSprue = hasSprue;
+    m_radial = radial;
     m_tool = tool;
     Refresh(false);
 }
@@ -97,16 +95,12 @@ void SprueEditToolbar::LayoutCells()
 {
     const int y = 38;
     const int bh = 38;
-    int x = kPad;
-
-    m_rMove = wxRect(x, y, kMoveW, bh);   x += kMoveW + kMoveGap;
-    m_rSelectIp = wxRect(x, y, kSelectW, bh);
+    m_rMove = wxRect(kPad, y, kMoveW, bh);
 }
 
 SprueEditToolbar::Cell SprueEditToolbar::HitTest(const wxPoint& p) const
 {
-    if (m_rMove.Contains(p))     return CELL_MOVE;
-    if (m_rSelectIp.Contains(p)) return CELL_SELECT_IP;
+    if (m_rMove.Contains(p)) return CELL_MOVE;
     return CELL_NONE;
 }
 
@@ -114,9 +108,8 @@ bool SprueEditToolbar::CellEnabled(Cell c) const
 {
     switch (c)
     {
-    case CELL_MOVE:      return m_hasRadialSprue;  // radial only (axial locked)
-    case CELL_SELECT_IP: return m_canSelectIp;
-    default:             return false;
+    case CELL_MOVE: return m_canMove;   // fixed axial sprues are locked
+    default:        return false;
     }
 }
 
@@ -127,8 +120,7 @@ void SprueEditToolbar::OnLeftDown(wxMouseEvent& evt)
 
     switch (c)
     {
-    case CELL_MOVE:      if (m_onTool) m_onTool(SprueEditTool::Move); break;
-    case CELL_SELECT_IP: if (m_onTool) m_onTool(SprueEditTool::SelectInjectionPoint); break;
+    case CELL_MOVE: if (m_onTool) m_onTool(SprueEditTool::Move); break;
     default: break;
     }
     // The owner pushes fresh state back via Configure(); no local mutation here.
@@ -170,9 +162,9 @@ void SprueEditToolbar::OnPaint(wxPaintEvent&)
 
     // Right-hand hint: what's editable given the current state.
     wxString status;
-    if (m_hasRadialSprue)      status = "Radial sprue";
-    else if (m_canSelectIp)    status = "Axial sprue";
-    else                       status = "No sprue";
+    if (!m_hasSprue)   status = "No sprue";
+    else if (m_radial) status = "Radial sprue";
+    else               status = "Axial sprue";
     gc->SetFont(GetFont(), Style::TextMuted);
     double tw, th;
     gc->GetTextExtent(status, &tw, &th);
@@ -203,13 +195,9 @@ void SprueEditToolbar::OnPaint(wxPaintEvent&)
         };
 
     const bool moveOn = m_tool == SprueEditTool::Move && CellEnabled(CELL_MOVE);
-    const bool selOn = m_tool == SprueEditTool::SelectInjectionPoint
-        && CellEnabled(CELL_SELECT_IP);
 
     drawButton(m_rMove, "Move", CellEnabled(CELL_MOVE), moveOn,
         m_hover == CELL_MOVE, Style::BtnActive);
-    drawButton(m_rSelectIp, "Select Injection Point", CellEnabled(CELL_SELECT_IP),
-        selOn, m_hover == CELL_SELECT_IP, Style::BtnActive);
 
     delete gc;
 }

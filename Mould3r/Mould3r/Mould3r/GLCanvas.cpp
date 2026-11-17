@@ -265,6 +265,7 @@ void GLCanvas::SetTransformMode(TransformMode mode)
         m_sprueEditTool = SprueEditTool::Move; // Edit Sprue: reset sub-tool
         m_sprueEndpointGrabbed = false;        // Edit Sprue: drop endpoint grab
         m_sprueInjectionGrabbed = false;       // Edit Sprue: drop injection grab
+        m_injectionPickDone = false;           // Select Injection Point: no pending exit
 
         // Drop every placement-ghost preview on any mode change. The ghosts
         // are recomputed in the paint pass for whichever place mode is active,
@@ -2241,8 +2242,8 @@ static float PointRayDistance(const glm::vec3& point,
 // mouse ray; on a hit, activate that point, notify the frame (so type-dependent
 // UI like Draft Angle updates before the sprue is built), and (re)place the
 // sprue. Returns true iff a point was picked. Caller owns any mode transition.
-// Shared by the standalone SelectInjectionPoint mode and the EditSprue > Select
-// Injection Point sub-tool.
+// Used by SelectInjectionPoint mode (the Sprues card's "Select Injection Point"
+// button).
 // ---------------------------------------------------------------------------
 bool GLCanvas::PickActivateInjectionPoint(int mouseX, int mouseY)
 {
@@ -7434,6 +7435,45 @@ static FileImporter::MeshData MakeDisplayMesh(std::vector<float> verts,
     return md;
 }
 
+// ---------------------------------------------------------------------------
+// BuildInsertBodyMesh — an insert's world-space body as a position mesh for the
+// Manifold booleans. Same placement rule as BuildInsertCutSolid (scale about
+// the LOCAL origin, then worldMatrix), so a mesh cut lands where the OCC cut
+// and the yellow preview body do. BREP first, matching BuildMeshCastShotModel.
+// ---------------------------------------------------------------------------
+bool GLCanvas::BuildInsertBodyMesh(const InsertFeature& in, float scalePct,
+    MeshBoolean::Mesh& out) const
+{
+    out = MeshBoolean::Mesh{};
+    if (scalePct < 1e-4f) return false;
+
+    if (in.body.hasSourceShape && !in.body.sourceShape.IsNull())
+    {
+        TopoDS_Shape solid;
+        if (!BuildInsertCutSolid(in, scalePct, solid) || solid.IsNull())
+            return false;
+        FileImporter::MeshData md;
+        TessellateShapeToMesh(solid, md, nullptr);
+        out = MeshFromPosNorm(md);
+        return !out.empty();
+    }
+
+    if (in.body.format == SourceFormat::Mesh &&
+        !in.body.cpuVerts.empty() && !in.body.cpuIndices.empty())
+    {
+        if (std::abs(scalePct - 1.0f) > 1e-6f)
+        {
+            std::vector<float> scaled = in.body.cpuVerts;
+            for (float& c : scaled) c *= scalePct;
+            out = WorldMeshFromLocal(scaled, in.body.cpuIndices, in.worldMatrix);
+        }
+        else
+            out = WorldMeshFromLocal(in.body.cpuVerts, in.body.cpuIndices, in.worldMatrix);
+        return !out.empty();
+    }
+    return false;
+}
+
 bool GLCanvas::BuildMeshShotModel(MeshBoolean::Mesh& outMesh, double& outVolumeMm3)
 {
     outMesh = MeshBoolean::Mesh{};
@@ -7455,12 +7495,14 @@ bool GLCanvas::BuildMeshShotModel(MeshBoolean::Mesh& outMesh, double& outVolumeM
     }
 
     // 2. Native mesh objects, in world space.
+    bool anyMeshObject = false;
     for (const SceneObject& obj : m_objects)
     {
         if (obj.format != SourceFormat::Mesh) continue;
         if (obj.cpuVerts.empty() || obj.cpuIndices.empty()) continue;
         parts.push_back(WorldMeshFromLocal(obj.cpuVerts, obj.cpuIndices,
             obj.BuildModelMatrix()));
+        anyMeshObject = true;
     }
 
     if (parts.empty()) return false;
@@ -7470,14 +7512,18 @@ bool GLCanvas::BuildMeshShotModel(MeshBoolean::Mesh& outMesh, double& outVolumeM
     if (!MeshBoolean::Union(parts, shot, err))
         return false;
 
-    // 3. Subtract mesh inserts (their true, UNSCALED body — they occupy space
-    //    the plastic doesn't fill), mirroring BuildShotModel's insert handling.
+    // 3. Subtract inserts (their true, UNSCALED body — they occupy space the
+    //    plastic doesn't fill), mirroring BuildShotModel's insert handling.
+    //    Mesh inserts always. BREP inserts too when there are native mesh
+    //    objects: BuildShotModel only cut them from the STEP portion, so a
+    //    STEP insert seated in an STL part would otherwise stay solid plastic
+    //    in the shot (and in the full-shot simulation mesh built from it).
     for (const InsertFeature& in : m_inserts)
     {
-        if (in.body.format != SourceFormat::Mesh) continue;
-        if (in.body.cpuVerts.empty() || in.body.cpuIndices.empty()) continue;
-        MeshBoolean::Mesh ins = WorldMeshFromLocal(
-            in.body.cpuVerts, in.body.cpuIndices, in.worldMatrix);
+        const bool brepInsert = in.body.hasSourceShape && !in.body.sourceShape.IsNull();
+        if (brepInsert && !anyMeshObject) continue;   // already cut in step 1
+        MeshBoolean::Mesh ins;
+        if (!BuildInsertBodyMesh(in, 1.0f, ins)) continue;
         MeshBoolean::Mesh diff;
         std::string derr;
         if (MeshBoolean::Difference(shot, ins, diff, derr))
@@ -7639,7 +7685,10 @@ void GLCanvas::TessellateShapeToMesh(const TopoDS_Shape& shape,
         // of the triangulation winding, so swap two indices to flip the
         // winding back to outward. This keeps geometric (cross-product)
         // normals reliably outward — which the demoldability check depends on.
-        const bool reversed = (face.Orientation() == TopAbs_REVERSED);
+        // A mirrored sub-location (e.g. a mirrored STEP assembly instance)
+        // flips the winding once more, so the two cancel.
+        const bool reversed = (face.Orientation() == TopAbs_REVERSED) !=
+                              (tr.VectorialPart().Determinant() < 0.0);
 
         for (int i = 1; i <= tri->NbNodes(); ++i)
         {
@@ -13822,12 +13871,10 @@ void GLCanvas::OnPaint(wxPaintEvent&)
     }
 
     // ---- Injection point selection markers (purple spheres) -----------------
-    // Shown while picking an injection point: the standalone SelectInjectionPoint
-    // mode, or the EditSprue > Select Injection Point sub-tool.
+    // Shown while picking an injection point (SelectInjectionPoint mode, from
+    // the Sprues card's "Select Injection Point" button).
     if (m_program && m_sphereVAO && m_sphereIndexCount > 0 &&
-        (m_transformMode == TransformMode::SelectInjectionPoint ||
-         (m_transformMode == TransformMode::EditSprue &&
-          m_sprueEditTool == SprueEditTool::SelectInjectionPoint)) &&
+        m_transformMode == TransformMode::SelectInjectionPoint &&
         (!m_injectionPoints.empty() ||
          (m_topInjection == TopInjection::Centre && m_hasFixtureTopY)))
     {
@@ -13880,9 +13927,7 @@ void GLCanvas::OnPaint(wxPaintEvent&)
     // with the flat line shader as a GL_LINE_LOOP.
     if (m_flatProgram && m_perimeterVAO &&
         m_allowPerimeterInjection && m_fixturePerimeter.size() >= 2 &&
-        (m_transformMode == TransformMode::SelectInjectionPoint ||
-         (m_transformMode == TransformMode::EditSprue &&
-          m_sprueEditTool == SprueEditTool::SelectInjectionPoint)))
+        m_transformMode == TransformMode::SelectInjectionPoint)
     {
         std::vector<float> verts;
         verts.reserve(m_fixturePerimeter.size() * 3);
@@ -13923,9 +13968,7 @@ void GLCanvas::OnPaint(wxPaintEvent&)
     if (m_flatProgram && m_perimeterVAO &&
         m_topInjection == TopInjection::Anywhere && m_hasFixtureTopY &&
         m_fixturePerimeter.size() >= 3 &&
-        (m_transformMode == TransformMode::SelectInjectionPoint ||
-         (m_transformMode == TransformMode::EditSprue &&
-          m_sprueEditTool == SprueEditTool::SelectInjectionPoint)))
+        m_transformMode == TransformMode::SelectInjectionPoint)
     {
         std::vector<float> verts;
         verts.reserve(m_fixturePerimeter.size() * 3);
@@ -15203,28 +15246,19 @@ void GLCanvas::OnMouse(wxMouseEvent& evt)
             const wxPoint p = evt.GetPosition();
             if (PickActivateInjectionPoint(p.x, p.y))
             {
-                // Exit selection mode back to Select
-                m_transformMode = TransformMode::Select;
-                if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
-                    frame->SetActiveTool(TransformMode::Select);
+                // One pick per visit: back to Select on the RELEASE (LeftUp
+                // below), not here. Switching now, with the button still down,
+                // would hand the rest of the press to Select's drag, which
+                // moves the selected objects.
+                m_injectionPickDone = true;
                 Refresh(false);
             }
         }
         else if (m_transformMode == TransformMode::EditSprue)
         {
             const wxPoint p = evt.GetPosition();
-            if (m_sprueEditTool == SprueEditTool::SelectInjectionPoint)
-            {
-                // Re-pick the feeding injection point but STAY in the edit
-                // environment. A new pick can flip radial<->axial, which
-                // enables/disables the Move cell — so refresh the toolbar.
-                if (PickActivateInjectionPoint(p.x, p.y))
-                {
-                    NotifyPathEditChanged();
-                    Refresh(false);
-                }
-            }
-            else   // SprueEditTool::Move
+            // SprueEditTool::Move (the only edit sub-tool; injection-point
+            // picking is the SelectInjectionPoint mode above).
             {
                 // Which handles are grabbable depends on the injection kind:
                 //   perimeter point -> BOTH the injection point (drag along the
@@ -15630,6 +15664,16 @@ void GLCanvas::OnMouse(wxMouseEvent& evt)
         m_sprueInjectionGrabbed = false;  // Edit Sprue: end any injection-point drag
         if (HasCapture()) ReleaseMouse();
 
+        // Select Injection Point: the press picked a point — leave the mode now
+        // that the button is up.
+        if (m_injectionPickDone)
+        {
+            m_injectionPickDone = false;
+            if (m_transformMode == TransformMode::SelectInjectionPoint)
+                if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
+                    frame->SetActiveTool(TransformMode::Select);
+        }
+
         // The released node is now the selection, which decides whether the
         // toolbar's Place... button is live — refresh it.
         if (m_transformMode == TransformMode::EditVent ||
@@ -15885,8 +15929,12 @@ void GLCanvas::OnMouse(wxMouseEvent& evt)
     }
     else if (m_lmb && (m_transformMode == TransformMode::PlaceInsert ||
         m_transformMode == TransformMode::RemoveInsert ||
-        m_transformMode == TransformMode::EditInsert))
+        m_transformMode == TransformMode::EditInsert ||
+        m_transformMode == TransformMode::SelectInjectionPoint))
     {
+        // (SelectInjectionPoint joins these: a click picks a point, a drag
+        // that missed every point orbits, so the user can turn the mould to
+        // reach a point on its far side without leaving the mode.)
         // Orbit while holding LMB in the insert modes. A click picks (a parent,
         // or the insert to edit/remove); a drag navigates. This is what lets
         // the user orbit the scene while the modeless Edit Insert dialog is up —
@@ -17924,7 +17972,183 @@ std::vector<Flow::PartSurface> GLCanvas::BuildPartSurfaces() const
             ps.xyz[v] = w.x; ps.xyz[v + 1] = w.y; ps.xyz[v + 2] = w.z;
         }
         ps.indices.assign(obj.cpuIndices.begin(), obj.cpuIndices.end());
+        // A mirrored placement (negative determinant) turns the outward-wound
+        // import mesh inside out; reverse the winding so every captured
+        // surface faces out (as WorldMeshFromLocal does for the mesh cut).
+        if (glm::determinant(glm::mat3(M)) < 0.0f)
+            for (size_t t = 0; t + 2 < ps.indices.size(); t += 3)
+                std::swap(ps.indices[t + 1], ps.indices[t + 2]);
         out.push_back(std::move(ps));
     }
     return out;
+}
+
+// ===========================================================================
+// BuildSimPartSurfaces — BuildPartSurfaces with the inserts cut out, for the
+// simulations (2.5D midplanes, 3D cavity mesh, thin-wall estimate).
+//
+// An insert occupies space the melt never fills, so the flow domain is the
+// part MINUS each insert's true body (scale 1.0 — the Cut scale is mould
+// clearance, not plastic). This is the cavity-side twin of the insert cut
+// BuildShotModel / BuildMeshShotModel already make in the shot.
+//
+// Every insert is cut from every part it overlaps, not just its parent: the
+// shot does the same, and an insert spanning two parts displaces plastic from
+// both. A bounds test skips the Manifold build for inserts nowhere near a part.
+//
+// The cut is mesh-level for every body type (Manifold welds on the way in),
+// so BREP and mesh scenes take the same path, starting from the parts' import
+// meshes — outward-wound for STEP too since FileImporter::ImportSTEP honours
+// REVERSED faces. A part only changes when an insert actually removed volume.
+// ===========================================================================
+std::vector<Flow::PartSurface> GLCanvas::BuildSimPartSurfaces() const
+{
+    std::vector<Flow::PartSurface> parts = BuildPartSurfaces();
+
+    if (m_inserts.empty() || parts.empty()) return parts;
+
+    auto boundsOf = [](const std::vector<float>& xyz, glm::vec3& lo, glm::vec3& hi)
+    {
+        lo = glm::vec3(std::numeric_limits<float>::max());
+        hi = glm::vec3(-std::numeric_limits<float>::max());
+        for (size_t v = 0; v + 2 < xyz.size(); v += 3)
+        {
+            const glm::vec3 p(xyz[v], xyz[v + 1], xyz[v + 2]);
+            lo = glm::min(lo, p);
+            hi = glm::max(hi, p);
+        }
+    };
+
+    // Each insert's true body once, world space.
+    struct Tool
+    {
+        MeshBoolean::Mesh mesh;
+        glm::vec3   lo{ 0.0f }, hi{ 0.0f };
+        std::string label;
+        bool        ok = false;
+    };
+    std::vector<Tool> tools(m_inserts.size());
+    for (size_t k = 0; k < m_inserts.size(); ++k)
+    {
+        const InsertFeature& in = m_inserts[k];
+        Tool& t = tools[k];
+        std::string name = in.body.sourcePath;
+        const size_t slash = name.find_last_of("/\\");
+        if (slash != std::string::npos) name = name.substr(slash + 1);
+        t.label = "Insert " + std::to_string(k + 1) + (name.empty() ? "" : " (" + name + ")");
+
+        // Weld (and, if needed, the widened-tolerance repair) once here rather
+        // than per part: Difference only does the standard weld, so a body
+        // that needs the wider one would otherwise fail every cut.
+        std::string why = "it has no usable body";
+        if (BuildInsertBodyMesh(in, 1.0f, t.mesh))
+        {
+            MeshBoolean::RepairResult rep = MeshBoolean::ValidateAndRepair(t.mesh);
+            if (rep.ok)
+            {
+                t.mesh = std::move(rep.mesh);
+                boundsOf(t.mesh.verts, t.lo, t.hi);
+                t.ok = true;
+                continue;
+            }
+            why = "its body isn't a closed solid (" + rep.message + ")";
+        }
+        // No body to cut with: tell the parent part, which is where the user
+        // will be looking for the void.
+        t.mesh = MeshBoolean::Mesh{};
+        for (Flow::PartSurface& ps : parts)
+            if (ps.objectIndex == in.parentIndex)
+                ps.insertWarnings.push_back(t.label + " wasn't cut from this part because " + why +
+                                            ". The simulation fills its volume with plastic.");
+    }
+
+    // Per insert: did it remove plastic from any part, and did any of its cuts
+    // fail (a failure already has its own warning line)?
+    std::vector<char> removedAny(tools.size(), 0), failedAny(tools.size(), 0);
+
+    constexpr float kTouch = 1.0e-3f;   // bounds slack (mm)
+    for (Flow::PartSurface& ps : parts)
+    {
+        if (ps.xyz.size() < 9 || ps.indices.size() < 3) continue;
+        glm::vec3 lo, hi;
+        boundsOf(ps.xyz, lo, hi);
+
+        std::vector<size_t> hits;
+        for (size_t k = 0; k < tools.size(); ++k)
+        {
+            const Tool& t = tools[k];
+            if (!t.ok) continue;
+            if (t.hi.x < lo.x - kTouch || t.lo.x > hi.x + kTouch) continue;
+            if (t.hi.y < lo.y - kTouch || t.lo.y > hi.y + kTouch) continue;
+            if (t.hi.z < lo.z - kTouch || t.lo.z > hi.z + kTouch) continue;
+            hits.push_back(k);
+        }
+        if (hits.empty()) continue;
+
+        // One validity check up front (weld + the widened repair if needed):
+        // an open / non-manifold part can't take any boolean, and one line
+        // saying so beats a line per insert. The welded solid is the minuend.
+        MeshBoolean::Mesh raw;
+        raw.verts = ps.xyz;
+        raw.indices.assign(ps.indices.begin(), ps.indices.end());
+        MeshBoolean::RepairResult rep = MeshBoolean::ValidateAndRepair(raw);
+        if (!rep.ok)
+        {
+            ps.insertWarnings.push_back(std::to_string(hits.size()) +
+                (hits.size() == 1 ? " insert overlaps" : " inserts overlap") +
+                " this part, but the part's surface isn't a closed solid, so nothing was cut "
+                "from it. " + rep.message);
+            for (size_t k : hits) failedAny[k] = 1;
+            continue;
+        }
+        MeshBoolean::Mesh cur = std::move(rep.mesh);
+
+        double vol = MeshBoolean::Volume(cur);
+        bool changed = false;
+        for (size_t k : hits)
+        {
+            const Tool* t = &tools[k];
+            MeshBoolean::Mesh diff;
+            std::string err;
+            if (!MeshBoolean::Difference(cur, t->mesh, diff, err))
+            {
+                ps.insertWarnings.push_back(t->label + " couldn't be cut from this part, so the "
+                                            "simulation fills its volume with plastic. " + err);
+                failedAny[k] = 1;
+                continue;
+            }
+            // Bounds overlap isn't contact: only a real volume loss counts as
+            // a cut, and an untouched part keeps its raw surface verbatim.
+            const double after = MeshBoolean::Volume(diff);
+            if (after < vol - (1.0e-9 * vol + 1.0e-6))
+            {
+                ps.insertRemovedMm3 += vol - after;
+                cur = std::move(diff);
+                vol = after;
+                ++ps.insertsCut;
+                removedAny[k] = 1;
+                changed = true;
+            }
+        }
+        if (!changed) continue;
+
+        ps.xyz = std::move(cur.verts);
+        ps.indices.assign(cur.indices.begin(), cur.indices.end());
+    }
+
+    // An insert with a usable body that took nothing from any part: say so on
+    // its parent (or the first part if the parent wasn't captured), so a cut
+    // that legitimately had nothing to do isn't mistaken for a silent failure.
+    for (size_t k = 0; k < tools.size(); ++k)
+    {
+        if (!tools[k].ok || removedAny[k] || failedAny[k]) continue;
+        Flow::PartSurface* home = nullptr;
+        for (Flow::PartSurface& ps : parts)
+            if (ps.objectIndex == m_inserts[k].parentIndex) { home = &ps; break; }
+        if (!home) home = &parts.front();
+        home->insertNotes.push_back(tools[k].label + " doesn't overlap any part's plastic, so there was "
+            "nothing to cut. If the part model already has the insert's hole or pocket, the simulation "
+            "domain was already correct.");
+    }
+    return parts;
 }

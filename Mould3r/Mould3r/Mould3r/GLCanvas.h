@@ -606,7 +606,17 @@ public:
     // Same object filter and "Part N" numbering as BuildFeedNetwork's part
     // nodes; objectIndex is the join key. Taken at Generate Mould alongside the
     // network, so the midplane is built from the part itself, not the shot.
+    // Wound outward (a mirrored placement's winding is reversed back).
     std::vector<Flow::PartSurface> BuildPartSurfaces() const;
+
+    // The simulation copy of BuildPartSurfaces: the same parts, same order and
+    // labels, with every insert's true (UNSCALED) body cut out of each part it
+    // overlaps -- the plastic the melt actually fills, matching the insert void
+    // the shot already carries. Feeds the 2.5D midplanes and the 3D cavity
+    // mesh; the design checks keep the raw model surfaces. Mesh-level
+    // (Manifold) cut for BREP and mesh bodies alike. A cut that fails leaves
+    // that part uncut and records why in PartSurface::insertWarnings.
+    std::vector<Flow::PartSurface> BuildSimPartSurfaces() const;
 
     // ---- Design-check debug solid ------------------------------------------
     // Upload a free-standing solid (e.g. the interference region from the
@@ -795,8 +805,9 @@ public:
     // ---- Sprue editing (Edit Sprue environment) ---------------------------
     // Unlike the path-edit modes above, the sprue has no node model — its edit
     // environment offers a Move sub-tool (drag a RADIAL sprue's endpoint on the
-    // parting plane) and a Select Injection Point sub-tool (re-pick the feeding
-    // injection point). Driven by the floating SprueEditToolbar. Axial sprue
+    // parting plane). Re-picking the feeding injection point is its own mode,
+    // TransformMode::SelectInjectionPoint (the Sprues card's button), not an
+    // edit sub-tool. Driven by the floating SprueEditToolbar. Axial sprue
     // ENDPOINTS are NOT movable (moving one would compromise demolding); Move
     // is gated on CanMoveSprue(): a radial sprue, or a top-plane injection
     // point the fixture lets move over its top.
@@ -807,9 +818,9 @@ public:
         return m_hasActiveInjectionPoint &&
             m_activeInjectionPoint.type == InjectionType::Radial;
     }
-    // The Select Injection Point sub-tool is worth offering only when the
-    // fixture actually gives a choice (>1 point); with a single point there is
-    // nothing to switch to.
+    // Select Injection Point is worth entering only when the fixture actually
+    // gives a choice (>1 point, or perimeter / top-plane injection); with a
+    // single fixed point there is nothing to switch to.
     bool HasInjectionChoices() const { return m_injectionPoints.size() > 1; }
 
     // "Fixture Perimeter" injection (see FixtureDefinition::allowPerimeterInjection):
@@ -1153,6 +1164,14 @@ private:
     bool BuildInsertCutSolid(const InsertFeature& in, float scalePct,
         TopoDS_Shape& out) const;
 
+    // The same insert body as a world-space mesh, for mesh-level (Manifold)
+    // booleans: a BREP insert goes through BuildInsertCutSolid + tessellation,
+    // a mesh insert scales its local verts about the origin and is placed by
+    // worldMatrix. Returns false (out cleared) when the insert has no usable
+    // body or the scale degenerates.
+    bool BuildInsertBodyMesh(const InsertFeature& in, float scalePct,
+        MeshBoolean::Mesh& out) const;
+
     // Post-cut orphaned-volume resolution, run by GenerateMould between the
     // cut phase and the tessellation phase (see the .cpp for the full
     // contract). For each half it splits the fully-cut blank into connected
@@ -1354,8 +1373,8 @@ private:
 
     // Hit-test the injection-point markers against the mouse ray; on a hit,
     // activate that point and (re)place the sprue. Returns true iff a point was
-    // picked. Shared by SelectInjectionPoint mode and the EditSprue > Select
-    // Injection Point sub-tool; the caller owns any mode transition.
+    // picked. Used by SelectInjectionPoint mode; the caller owns any mode
+    // transition.
     bool PickActivateInjectionPoint(int mouseX, int mouseY);
 
     // Map a world-space point into fixture-local space (injection-point coords).
@@ -2011,6 +2030,7 @@ private:
     SprueEditTool m_sprueEditTool = SprueEditTool::Move;  // active EditSprue sub-tool
     bool          m_sprueEndpointGrabbed = false;         // radial endpoint held (Move drag)
     bool          m_sprueInjectionGrabbed = false;        // perimeter injection point held (Move drag)
+    bool          m_injectionPickDone = false;            // SelectInjectionPoint: picked on this press; exit on release
     bool          m_allowPerimeterInjection = false;      // fixture permits perimeter injection
     TopInjection  m_topInjection = TopInjection::Off;      // fixture's top-plane injection option
     // Height of the fixture's top plane (highest world y of the fixture halves),

@@ -9,6 +9,7 @@
 #include "StartupDialog.h"
 #include <wx/textctrl.h>
 #include "FixtureFile.h"
+#include "InjectionUnitFile.h"   // InjectionUnit — Injection Setup's machine library
 #include "AppConfig.h"
 #include "StartupDialog.h"
 #include "ProjectFile.h"
@@ -58,11 +59,14 @@ enum class TransformMode { Select, Translate, Rotate, Scale, Pattern, PlaceVent,
 enum class PathEditTool { Move, AddNode, RemoveNode };
 
 // Sub-tool active while in EditSprue mode, driven by the floating
-// SprueEditToolbar. Move drags a radial sprue's endpoint on the parting
-// plane; SelectInjectionPoint re-picks which injection point the sprue feeds
-// from (the pre-edit-environment behaviour, now one tool among two). Lives
-// here next to PathEditTool for the same lightweight-header reason.
-enum class SprueEditTool { Move, SelectInjectionPoint };
+// SprueEditToolbar. Move drags a radial sprue's endpoint on the parting plane
+// (or a movable perimeter / top-plane injection point). Picking which injection
+// point the sprue feeds is NOT an edit sub-tool: it's its own mode
+// (TransformMode::SelectInjectionPoint), entered from the Sprues card's
+// "Select Injection Point" button. Kept as an enum so later sprue edit tools
+// slot in beside Move. Lives here next to PathEditTool for the same
+// lightweight-header reason.
+enum class SprueEditTool { Move };
 
 class MainFrame : public wxFrame
 {
@@ -250,6 +254,11 @@ private:
     void OnCreateFixture(wxCommandEvent&);
     void OnChangeFixture(wxCommandEvent&);
 
+    // Make `fixture` the scene's fixture: remember it, swap the fixture bodies,
+    // injection points and per-feature defaults, and reset the mould state.
+    // Shared by Fixture > Change Fixture... and the ribbon's Fixture dropdown.
+    void ApplyChosenFixture(const FixtureDefinition& fixture);
+
     // Re-open the procedural fixture's dimension/clearance dialog to edit it in
     // place. Only meaningful for Parametric / Dynamic fixtures; the menu item is
     // disabled (via OnUpdateEditFixture) for a library fixture.
@@ -338,6 +347,9 @@ private:
     void OnEditRunner(wxCommandEvent&);
     void OnEditGate(wxCommandEvent&);
     void OnEditSprue(wxCommandEvent&);
+    // Sprues card "Select Injection Point": toggle TransformMode::
+    // SelectInjectionPoint (one pick, then back to Select).
+    void OnSelectInjectionPoint(wxCommandEvent&);
     void OnEditEjector(wxCommandEvent&);
     void OnEditInsert(wxCommandEvent&);
     void OnEditIndexer(wxCommandEvent&);
@@ -541,6 +553,58 @@ private:
 
     // Creates the top ribbon panel
     wxPanel* CreateRibbon(wxWindow* parent);
+
+    // ---- Injection Setup (ribbon centre section) ----------------------------
+    // Shown in Prepare and Preview, hidden in Casting. A "Machine" area
+    // (Configuration / Injection Unit / Clamp / Ejection, each backed by a
+    // library folder under AppPaths::Machines(); injection units are *.inj
+    // files, the rest offer N/A only until their formats are defined) and a
+    // "Fixture" area (the fixture library + the two procedural boxes).
+    wxPanel* BuildInjectionSetup(wxWindow* parent);
+
+    // Rescan the machine libraries into their dropdowns, keeping each current
+    // selection when its file is still there (else N/A). Runs at build and when
+    // the frame is re-activated, like RefreshFixtureChoice.
+    void RefreshMachineChoices();
+
+    // The injection unit picked in Injection Setup, or nullptr for N/A. The
+    // values are as read at the last scan.
+    const InjectionUnit* GetSelectedInjectionUnit() const;
+
+    // Tooltip on the Injection Unit dropdown: the selected unit's figures.
+    void UpdateInjectionUnitTip();
+
+    // Rescan the fixtures folder into the Fixture dropdown and select the
+    // current fixture (m_fixtureDef). Called after every fixture change, when
+    // the frame is re-activated (a fixture saved meanwhile shows up), and once
+    // at build. Never applies a fixture itself.
+    void RefreshFixtureChoice();
+
+    // Fixture dropdown pick: load the library fixture, or prompt for a
+    // procedural box's dimensions, then ApplyChosenFixture. A cancel or a
+    // failed load puts the dropdown back on the current fixture.
+    void OnFixtureChoice(wxCommandEvent&);
+
+    // Centre the Injection Setup section on the ribbon (not merely in the gap
+    // between the left and right groups), without letting it overlap either.
+    // Runs on every ribbon resize and after SetPerspective swaps buttons.
+    void LayoutRibbon();
+
+    wxPanel*     m_ribbon = nullptr;
+    wxSizerItem* m_ribbonCentreSpacer = nullptr;   // sized by LayoutRibbon
+    wxPanel*     m_injectionSetup = nullptr;
+    wxWindow*    m_ribbonLogo = nullptr;          // hidden by LayoutRibbon when the ribbon is too narrow
+    wxChoice*    m_configChoice = nullptr;
+    wxChoice*    m_injUnitChoice = nullptr;
+    wxChoice*    m_clampChoice = nullptr;
+    wxChoice*    m_ejectionChoice = nullptr;
+    wxChoice*    m_fixtureChoice = nullptr;
+    // One entry per Fixture dropdown item: the .fixture path, or a procedural
+    // sentinel (see BuildInjectionSetup).
+    std::vector<std::string> m_fixtureChoiceKeys;
+    // The injection unit library as last scanned; dropdown item i + 1 is
+    // m_injectionUnits[i] (item 0 is N/A).
+    std::vector<InjectionUnit> m_injectionUnits;
 
     GLCanvas* m_canvas = nullptr;
 
@@ -790,6 +854,7 @@ private:
         ID_EditRunner,
         ID_EditGate,
         ID_EditSprue,
+        ID_SelectInjectionPoint,   // Sprues card: pick the sprue's injection point
         ID_EditEjector,
         ID_EditInsert,
         ID_EditIndexer,

@@ -1046,6 +1046,7 @@ void PreviewPanel::SetData(const std::vector<FileImporter::MeshData>& halves,
     m_feedSolve = Flow::FeedSolveResult{};
     m_hasFeedSolve = false;
     m_partSurfaces.clear();
+    m_simPartSurfaces.clear();
     m_midplanes.clear();
     m_midplaneAreaMm2 = -1.0f;
     m_fill = Flow::CoupledFillResult{};
@@ -1110,6 +1111,10 @@ void PreviewPanel::SetData(const std::vector<FileImporter::MeshData>& halves,
     }
     if (shot.partSurfaces)
         m_partSurfaces = *shot.partSurfaces;   // midplanes are built on demand
+    if (shot.simPartSurfaces)
+        m_simPartSurfaces = *shot.simPartSurfaces;   // inserts cut: the simulations' parts
+    else
+        m_simPartSurfaces = m_partSurfaces;
     // The shot is appended after the mould halves in LoadHalves, so its
     // preview-part index is the half count.
     m_shotHalfIndex = m_hasShot ? (int)halves.size() : -1;
@@ -1190,6 +1195,7 @@ void PreviewPanel::ClearData()
     m_feedSolve = Flow::FeedSolveResult{};
     m_hasFeedSolve = false;
     m_partSurfaces.clear();
+    m_simPartSurfaces.clear();
     m_midplanes.clear();
     m_midplaneAreaMm2 = -1.0f;
     m_fill = Flow::CoupledFillResult{};
@@ -2702,7 +2708,7 @@ bool PreviewPanel::EnsureFlowMesh()
 // ---------------------------------------------------------------------------
 bool PreviewPanel::EnsureMidplanes()
 {
-    if (m_partSurfaces.empty()) return false;
+    if (m_simPartSurfaces.empty()) return false;
     const float area = (float)std::clamp(ParseField(m_flowMeshAreaCtrl, 1.0), 1.0e-4, 1.0e6);
     if (!m_midplanes.empty() &&
         std::fabs(area - m_midplaneAreaMm2) <= 1.0e-6f * std::max(1.0f, area))
@@ -2718,9 +2724,9 @@ bool PreviewPanel::EnsureMidplanes()
     Flow::MidplaneParams params;
     params.targetAreaMm2 = area;
     m_midplanes.clear();
-    m_midplanes.reserve(m_partSurfaces.size());
+    m_midplanes.reserve(m_simPartSurfaces.size());
     bool any = false;
-    for (const Flow::PartSurface& ps : m_partSurfaces)
+    for (const Flow::PartSurface& ps : m_simPartSurfaces)
     {
         Flow::MidplaneMesh m;
         Flow::BuildPlanformMidplane(ps, params, m);
@@ -3300,10 +3306,27 @@ void PreviewPanel::RunFlowCheck()
 
     // Part midplanes (planform, at the card's target triangle area).
     const bool haveMidplanes = EnsureMidplanes();
-    if (!m_partSurfaces.empty())
+    if (!m_simPartSurfaces.empty())
     {
         msg << "Part midplanes (planform, target "
             << wxString::Format("%.3g", m_midplaneAreaMm2) << U(" mm\xc2\xb2 per triangle):\n");
+        // Inserts cut from a part's surface before its midplane was built
+        // (GLCanvas::BuildSimPartSurfaces), and any that couldn't be.
+        auto insertLines = [&](int objectIndex)
+        {
+            for (const Flow::PartSurface& ps : m_simPartSurfaces)
+            {
+                if (ps.objectIndex != objectIndex) continue;
+                if (ps.insertsCut > 0)
+                    msg << "    " << ps.insertsCut << (ps.insertsCut == 1 ? " insert" : " inserts")
+                        << " cut out of the part, removing " << wxString::Format("%.2f", ps.insertRemovedMm3)
+                        << U(" mm\xc2\xb3 (the midplane is the plastic around it)\n");
+                for (const std::string& w : ps.insertWarnings)
+                    msg << "    " << wxString::FromUTF8(w.c_str()) << "\n";
+                for (const std::string& w : ps.insertNotes)
+                    msg << "    " << wxString::FromUTF8(w.c_str()) << "\n";
+            }
+        };
         for (const Flow::MidplaneMesh& m : m_midplanes)
         {
             const Flow::MidplaneStats& st = m.stats;
@@ -3311,6 +3334,7 @@ void PreviewPanel::RunFlowCheck()
             if (m.empty())
             {
                 msg << U("not built \xe2\x80\x94 ") << wxString::FromUTF8(st.message.c_str()) << "\n";
+                insertLines(m.objectIndex);
                 continue;
             }
             msg << st.tris << " triangles, max " << wxString::Format("%.3g", st.maxAreaMm2)
@@ -3334,6 +3358,7 @@ void PreviewPanel::RunFlowCheck()
                 msg << "    " << st.filledNodes << " nodes filled from neighbours (column missed)\n";
             if (st.maxAreaMm2 > m_midplaneAreaMm2 * 1.0001f)
                 msg << "    " << wxString::FromUTF8(st.message.c_str()) << "\n";
+            insertLines(m.objectIndex);
 
             // Where each cavity entry of this part lands on its midplane.
             for (const Flow::FeedEdge& e : net.edges)

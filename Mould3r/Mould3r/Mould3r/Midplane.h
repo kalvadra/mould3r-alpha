@@ -51,6 +51,17 @@ namespace Flow
         std::string               label;
         std::vector<float>        xyz;                // 3 floats / vertex (mm)
         std::vector<unsigned int> indices;            // 3 / triangle
+
+        // Simulation copy only (GLCanvas::BuildSimPartSurfaces): how many
+        // inserts were cut out of this surface and the plastic volume they
+        // removed; one line per insert that overlaps the part but couldn't be
+        // cut (the part keeps that volume); and one line per insert parented
+        // here that removed nothing from any part (its hole is already in the
+        // model, or it sits clear of the plastic).
+        int                       insertsCut = 0;
+        double                    insertRemovedMm3 = 0.0;
+        std::vector<std::string>  insertWarnings;
+        std::vector<std::string>  insertNotes;
     };
 
     struct MidplaneParams
