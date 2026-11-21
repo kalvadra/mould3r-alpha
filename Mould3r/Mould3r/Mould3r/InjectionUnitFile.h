@@ -63,7 +63,8 @@ namespace InjectionUnitFile
     // Write the complete template filled from `unit` (blank where unset).
     bool Save(const std::string& path, const InjectionUnit& unit, std::string& error);
 
-    // Every *.inj under `folder` (recursive), sorted by name, case ignored.
+    // Every *.inj under `folder` (recursive), sorted by name in natural order
+    // (case ignored, numbers by value: SC63 before SC100).
     // Files that don't load are skipped, one line each in `problems`. A missing
     // folder is an empty library, not a problem.
     std::vector<InjectionUnit> Scan(const std::string& folder,

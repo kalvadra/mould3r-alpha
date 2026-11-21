@@ -225,7 +225,7 @@
     <ClCompile Include="SprueEditToolbar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="InjectionUnitFile.cpp">
+    <ClCompile Include="MachineFile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="PerspectiveButton.cpp">
@@ -443,7 +443,7 @@
     <ClInclude Include="SprueEditToolbar.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="InjectionUnitFile.h">
+    <ClInclude Include="MachineFile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PerspectiveButton.h">

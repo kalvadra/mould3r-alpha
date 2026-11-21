@@ -43,6 +43,36 @@ namespace
         return r.ec == std::errc() && r.ptr == last;
     }
 
+    // Natural order, case ignored: digit runs compare by value, so "Mk 3 SC63"
+    // sorts before "Mk 3 SC100" and "Mk 2" before "Mk 10".
+    bool NaturalLess(const std::string& a, const std::string& b)
+    {
+        size_t i = 0, j = 0;
+        while (i < a.size() && j < b.size())
+        {
+            const unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[j];
+            if (std::isdigit(ca) && std::isdigit(cb))
+            {
+                size_t ie = i, je = j;
+                while (ie < a.size() && std::isdigit((unsigned char)a[ie])) ++ie;
+                while (je < b.size() && std::isdigit((unsigned char)b[je])) ++je;
+                // Compare the runs as numbers: strip leading zeros, then length, then digits.
+                size_t ia = i, jb = j;
+                while (ia + 1 < ie && a[ia] == '0') ++ia;
+                while (jb + 1 < je && b[jb] == '0') ++jb;
+                if (ie - ia != je - jb) return ie - ia < je - jb;
+                const int c = a.compare(ia, ie - ia, b, jb, je - jb);
+                if (c != 0) return c < 0;
+                i = ie; j = je;
+                continue;
+            }
+            const int la = std::tolower(ca), lb = std::tolower(cb);
+            if (la != lb) return la < lb;
+            ++i; ++j;
+        }
+        return a.size() - i < b.size() - j;
+    }
+
     std::string FormatNumber(const std::optional<double>& v)
     {
         if (!v) return std::string();
@@ -182,7 +212,7 @@ std::vector<InjectionUnit> InjectionUnitFile::Scan(const std::string& folder,
     }
     std::sort(units.begin(), units.end(), [](const InjectionUnit& a, const InjectionUnit& b)
     {
-        return Lower(a.name) < Lower(b.name);
+        return NaturalLess(a.name, b.name);
     });
     return units;
 }

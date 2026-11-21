@@ -65,7 +65,7 @@ namespace AppPaths
 
     // Machine libraries for the ribbon's Injection Setup: one folder per
     // machine element, beside the fixtures (same root on both platforms).
-    // Injection units are *.inj files (InjectionUnitFile.h); the clamp,
+    // Injection units are *.inj and clamps *.clmp files (MachineFile.h); the
     // ejection and configuration formats are still to be defined, so for now
     // those folders are only created and their dropdowns offer N/A alone.
     inline std::filesystem::path Machines()        { return UserData() / "Machines"; }

@@ -1602,15 +1602,15 @@ wxPanel* MainFrame::BuildInjectionSetup(wxWindow* parent)
         m_configChoice = addDropdown(row, "Configuration", 92,
             "A saved machine: an injection unit, clamp and ejection unit together "
             "(library: Machines/Configurations).");
-        m_injUnitChoice = addDropdown(row, "Injection Unit", 128,
+        m_injUnitChoice = addDropdown(row, "Injection Unit", 112,
             "The machine's injection unit (library: Machines/Injection Units).");
-        m_clampChoice = addDropdown(row, "Clamp", 72,
+        m_clampChoice = addDropdown(row, "Clamp", 104,
             "The machine's clamp unit (library: Machines/Clamps).");
         m_ejectionChoice = addDropdown(row, "Ejection", 72,
             "The machine's ejection system (library: Machines/Ejection).");
-        // Configuration / Clamp / Ejection: N/A only until their formats exist.
-        // Injection Unit is filled by RefreshMachineChoices.
-        for (wxChoice* c : { m_configChoice, m_clampChoice, m_ejectionChoice })
+        // Configuration / Ejection: N/A only until their formats exist.
+        // Injection Unit and Clamp are filled by RefreshMachineChoices.
+        for (wxChoice* c : { m_configChoice, m_ejectionChoice })
         {
             c->Append("N/A");
             c->SetSelection(0);
@@ -1637,11 +1637,14 @@ wxPanel* MainFrame::BuildInjectionSetup(wxWindow* parent)
     auto* body = new wxBoxSizer(wxVERTICAL);
     body->AddSpacer(3);
     body->Add(areas, 1, wxEXPAND);
-    // Section label in a small rounded box (accent outline on the card fill)
-    // so it reads as the section's title, not another dropdown caption.
+    // Section label in a rounded box (accent outline on the card fill) running
+    // the full width of the section, so it reads as the section's title bar,
+    // not another dropdown caption. Repainted whole on resize (the text is
+    // centred on the width).
     {
         const wxString label = "Injection Setup";
-        auto* tag = new wxPanel(sec, wxID_ANY);
+        auto* tag = new wxPanel(sec, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE);
         tag->SetBackgroundStyle(wxBG_STYLE_PAINT);
         tag->SetFont(font(7, wxFONTWEIGHT_SEMIBOLD));
         const wxSize ext = tag->GetTextExtent(label);
@@ -1662,7 +1665,7 @@ wxPanel* MainFrame::BuildInjectionSetup(wxWindow* parent)
             gc->GetTextExtent(label, &tw, &th);
             gc->DrawText(label, (sz.x - tw) / 2.0, (sz.y - th) / 2.0);
         });
-        body->Add(tag, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, 2);
+        body->Add(tag, 0, wxEXPAND | wxTOP, 2);
     }
     body->AddSpacer(2);
 
@@ -1676,6 +1679,7 @@ wxPanel* MainFrame::BuildInjectionSetup(wxWindow* parent)
 
     m_fixtureChoice->Bind(wxEVT_CHOICE, &MainFrame::OnFixtureChoice, this);
     m_injUnitChoice->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { UpdateInjectionUnitTip(); });
+    m_clampChoice->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { UpdateClampTip(); });
 
     // A fixture saved in the Fixture Editor (its own window), or a fixture /
     // machine file dropped into its folder by hand, appears once the user comes
@@ -1759,26 +1763,34 @@ void MainFrame::RefreshFixtureChoice()
 
 void MainFrame::RefreshMachineChoices()
 {
-    if (!m_injUnitChoice) return;
-
-    // Keep the current unit (by file) across the rescan.
-    std::string keep;
-    if (const InjectionUnit* cur = GetSelectedInjectionUnit()) keep = cur->path;
-
-    m_injectionUnits = InjectionUnitFile::Scan(AppPaths::InjectionUnits().string());
-
-    m_injUnitChoice->Freeze();
-    m_injUnitChoice->Clear();
-    m_injUnitChoice->Append("N/A");
-    int select = 0;
-    for (size_t i = 0; i < m_injectionUnits.size(); ++i)
+    // Refill one dropdown from a fresh scan: N/A, then the library in order,
+    // keeping the current pick (by file) when it's still there.
+    auto refill = [](wxChoice* choice, auto& items, auto scanned)
     {
-        m_injUnitChoice->Append(wxString::FromUTF8(m_injectionUnits[i].name.c_str()));
-        if (!keep.empty() && m_injectionUnits[i].path == keep) select = (int)i + 1;
-    }
-    m_injUnitChoice->SetSelection(select);
-    m_injUnitChoice->Thaw();
+        if (!choice) return;
+        std::string keep;
+        const int cur = choice->GetSelection();
+        if (cur >= 1 && cur <= (int)items.size()) keep = items[(size_t)cur - 1].path;
+
+        items = std::move(scanned);
+        choice->Freeze();
+        choice->Clear();
+        choice->Append("N/A");
+        int select = 0;
+        for (size_t i = 0; i < items.size(); ++i)
+        {
+            choice->Append(wxString::FromUTF8(items[i].name.c_str()));
+            if (!keep.empty() && items[i].path == keep) select = (int)i + 1;
+        }
+        choice->SetSelection(select);
+        choice->Thaw();
+    };
+
+    refill(m_injUnitChoice, m_injectionUnits,
+           InjectionUnitFile::Scan(AppPaths::InjectionUnits().string()));
+    refill(m_clampChoice, m_clamps, ClampFile::Scan(AppPaths::Clamps().string()));
     UpdateInjectionUnitTip();
+    UpdateClampTip();
 }
 
 const InjectionUnit* MainFrame::GetSelectedInjectionUnit() const
@@ -1787,6 +1799,36 @@ const InjectionUnit* MainFrame::GetSelectedInjectionUnit() const
     const int sel = m_injUnitChoice->GetSelection();
     if (sel < 1 || sel > (int)m_injectionUnits.size()) return nullptr;   // 0 = N/A
     return &m_injectionUnits[(size_t)sel - 1];
+}
+
+const Clamp* MainFrame::GetSelectedClamp() const
+{
+    if (!m_clampChoice) return nullptr;
+    const int sel = m_clampChoice->GetSelection();
+    if (sel < 1 || sel > (int)m_clamps.size()) return nullptr;           // 0 = N/A
+    return &m_clamps[(size_t)sel - 1];
+}
+
+void MainFrame::UpdateClampTip()
+{
+    if (!m_clampChoice) return;
+    const Clamp* c = GetSelectedClamp();
+    if (!c)
+    {
+        m_clampChoice->SetToolTip(m_clamps.empty()
+            ? wxString("The machine's clamp unit. Add .clmp files to Machines/Clamps.")
+            : wxString("The machine's clamp unit (library: Machines/Clamps)."));
+        return;
+    }
+    wxString tip = wxString::FromUTF8(c->name.c_str());
+    if (!c->manufacturer.empty()) tip << "\n" << wxString::FromUTF8(c->manufacturer.c_str());
+    tip << "\nMax clamp force: ";
+    if (c->maxClampForceKN)
+        tip << wxString::Format("%.4g kN (%.3g US tons)", *c->maxClampForceKN,
+                                *c->maxClampForceKN / 8.896443);
+    else
+        tip << "not specified";
+    m_clampChoice->SetToolTip(tip);
 }
 
 void MainFrame::UpdateInjectionUnitTip()

@@ -9,7 +9,7 @@
 #include "StartupDialog.h"
 #include <wx/textctrl.h>
 #include "FixtureFile.h"
-#include "InjectionUnitFile.h"   // InjectionUnit — Injection Setup's machine library
+#include "MachineFile.h"         // InjectionUnit / Clamp — Injection Setup's machine library
 #include "AppConfig.h"
 #include "StartupDialog.h"
 #include "ProjectFile.h"
@@ -557,8 +557,9 @@ private:
     // ---- Injection Setup (ribbon centre section) ----------------------------
     // Shown in Prepare and Preview, hidden in Casting. A "Machine" area
     // (Configuration / Injection Unit / Clamp / Ejection, each backed by a
-    // library folder under AppPaths::Machines(); injection units are *.inj
-    // files, the rest offer N/A only until their formats are defined) and a
+    // library folder under AppPaths::Machines(); injection units are *.inj and
+    // clamps *.clmp files (MachineFile.h), Configuration and Ejection offer N/A
+    // only until their formats are defined) and a
     // "Fixture" area (the fixture library + the two procedural boxes).
     wxPanel* BuildInjectionSetup(wxWindow* parent);
 
@@ -567,12 +568,14 @@ private:
     // the frame is re-activated, like RefreshFixtureChoice.
     void RefreshMachineChoices();
 
-    // The injection unit picked in Injection Setup, or nullptr for N/A. The
-    // values are as read at the last scan.
+    // The injection unit / clamp picked in Injection Setup, or nullptr for
+    // N/A. The values are as read at the last scan.
     const InjectionUnit* GetSelectedInjectionUnit() const;
+    const Clamp*         GetSelectedClamp() const;
 
-    // Tooltip on the Injection Unit dropdown: the selected unit's figures.
+    // Tooltips on the Injection Unit / Clamp dropdowns: the selection's figures.
     void UpdateInjectionUnitTip();
+    void UpdateClampTip();
 
     // Rescan the fixtures folder into the Fixture dropdown and select the
     // current fixture (m_fixtureDef). Called after every fixture change, when
@@ -602,9 +605,10 @@ private:
     // One entry per Fixture dropdown item: the .fixture path, or a procedural
     // sentinel (see BuildInjectionSetup).
     std::vector<std::string> m_fixtureChoiceKeys;
-    // The injection unit library as last scanned; dropdown item i + 1 is
-    // m_injectionUnits[i] (item 0 is N/A).
+    // The injection unit / clamp libraries as last scanned; dropdown item
+    // i + 1 is element i (item 0 is N/A).
     std::vector<InjectionUnit> m_injectionUnits;
+    std::vector<Clamp>         m_clamps;
 
     GLCanvas* m_canvas = nullptr;
 
