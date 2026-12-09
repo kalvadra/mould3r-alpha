@@ -2125,12 +2125,22 @@ void FixtureEditor::OnGenerateFixture(wxCommandEvent&)
     // would surface here as an OS-level rename failure rather than a silent
     // bad-name; can revisit with explicit sanitisation if it shows up in
     // practice.
-    const std::string defaultFile = m_fixtureName.empty()
+    std::string defaultFile = m_fixtureName.empty()
         ? std::string("NewFixture.fixture")
         : (m_fixtureName + ".fixture");
 
+    // Editing a saved fixture: default to that same file (the dialog's
+    // overwrite prompt confirms replacing it; a new name saves a copy).
+    std::string saveDir = defaultDir;
+    if (!m_editingPath.empty())
+    {
+        const fs::path p(m_editingPath);
+        saveDir = p.parent_path().string();
+        defaultFile = p.filename().string();
+    }
+
     wxFileDialog dlg(this, "Save Fixture",
-        defaultDir, defaultFile,
+        saveDir, defaultFile,
         "Fixture files (*.fixture)|*.fixture",
         wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) return;   // user cancelled
@@ -2142,6 +2152,7 @@ void FixtureEditor::OnGenerateFixture(wxCommandEvent&)
     def.modelAPath = m_modelAPath;
     def.modelBPath = m_modelBPath;
     def.fixturePath = outPath;
+    def.manufacturer = m_manufacturer;
 
     // Half transforms. The canvas internally calls these yawDeg / pitchDeg /
     // rollDeg matching its YXZ Euler convention (yaw=Y, pitch=X, roll=Z).
@@ -2329,8 +2340,184 @@ void FixtureEditor::OnGenerateFixture(wxCommandEvent&)
         return;
     }
 
-    // Success — close the editor. wxEVT_CLOSE_WINDOW handler calls
-    // Destroy(), so the frame goes away cleanly and the parent
-    // StartupDialog regains focus.
+    // Success — tell the opener (it rescans and selects the saved file),
+    // then close the editor. wxEVT_CLOSE_WINDOW handler calls Destroy(), so
+    // the frame goes away cleanly and the parent StartupDialog regains focus.
+    if (m_onSaved) m_onSaved(outPath);
     Close();
+}
+
+// ---------------------------------------------------------------------------
+// LoadFixtureForEditing — reopen a saved fixture (see the header). The
+// inverse of OnGenerateFixture: every value it reads back out, this puts in.
+// ---------------------------------------------------------------------------
+void FixtureEditor::LoadFixtureForEditing(const FixtureDefinition& def, ProgressCallback progress)
+{
+    namespace fs = std::filesystem;
+    m_editingPath = def.fixturePath;
+    const std::string name = def.fixturePath.empty()
+        ? std::string() : fs::path(def.fixturePath).stem().string();
+    SetTitle(name.empty() ? wxString("Fixture Editor") : "Fixture Editor - " + wxString(name));
+    m_manufacturer = def.manufacturer;
+
+    // Halves first (the slow part, with progress), then their poses.
+    // HalfTransform axes -> canvas Euler names: the inverse of
+    // OnGenerateFixture's poseToTransform.
+    SetInitialFixture(name, def.modelAPath, def.modelBPath, progress);
+    if (m_canvas)
+    {
+        auto toPose = [](const HalfTransform& t)
+        {
+            FixtureCanvas::HalfPose p;
+            p.valid = true;
+            p.pos = glm::vec3((float)t.posX, (float)t.posY, (float)t.posZ);
+            p.pitchDeg = (float)t.rotX;
+            p.yawDeg   = (float)t.rotY;
+            p.rollDeg  = (float)t.rotZ;
+            p.scale    = (float)t.scale;
+            return p;
+        };
+        m_canvas->SetHalfPose(FixtureCanvas::HalfSlot::A, toPose(def.halfATransform));
+        m_canvas->SetHalfPose(FixtureCanvas::HalfSlot::B, toPose(def.halfBTransform));
+    }
+
+    // ---- Injection points ---------------------------------------------------
+    m_injectionPoints = def.injectionPoints;
+    RebuildInjectionList();
+    if (m_allowPerimeterInjection) m_allowPerimeterInjection->SetValue(def.allowPerimeterInjection);
+    if (m_topInjection)
+        m_topInjection->SetSelection(def.topInjection == TopInjection::Centre   ? 1
+                                   : def.topInjection == TopInjection::Anywhere ? 2 : 0);
+
+    // ---- Feature defaults -----------------------------------------------------
+    // A card's type goes through its wxEVT_CHOICE handler so the matching
+    // rows show. A section with values but no type (a hand-edited file) takes
+    // the first real type so the values aren't dropped on the next save; an
+    // unknown type name does the same.
+    auto setType = [](wxChoice* ch, const std::optional<std::string>& type, bool hasValues)
+    {
+        if (!ch) return;
+        int sel = 0;
+        if (type)
+        {
+            const int found = ch->FindString(wxString(*type));
+            sel = (found != wxNOT_FOUND) ? found : 1;
+        }
+        else if (hasValues)
+            sel = 1;
+        if (sel >= (int)ch->GetCount()) sel = 0;
+        ch->SetSelection(sel);
+        wxCommandEvent ev(wxEVT_CHOICE, ch->GetId());
+        ev.SetEventObject(ch);
+        ev.SetInt(sel);
+        ch->GetEventHandler()->ProcessEvent(ev);
+    };
+    // mm values show in the editor's current units; angles as degrees.
+    const double fromMM = m_isMetric ? 1.0 : 1.0 / 25.4;
+    const DimInput::Unit lenUnit = m_isMetric ? DimInput::Unit::MM : DimInput::Unit::Inch;
+    auto setMM = [&](wxTextCtrl* f, const std::optional<float>& v)
+    {
+        if (!f || !v) return;
+        f->ChangeValue(wxString::FromUTF8(DimInput::Format(*v * fromMM, lenUnit).c_str()));
+        DimInput::Revalidate(f);
+    };
+    auto setDeg = [](wxTextCtrl* f, const std::optional<float>& v)
+    {
+        if (!f || !v) return;
+        f->ChangeValue(wxString::FromUTF8(DimInput::Format(*v, DimInput::Unit::Degree).c_str()));
+        DimInput::Revalidate(f);
+    };
+    auto setSide = [](wxChoice* ch, const std::optional<std::string>& side)
+    {
+        if (!ch || !side) return;
+        const int found = ch->FindString(wxString(*side));
+        if (found != wxNOT_FOUND) ch->SetSelection(found);
+    };
+
+    // Sprue
+    {
+        const SprueDefaults& d = def.sprueDefaults;
+        setType(m_sprueTypeChoice, d.type,
+                d.diameter || d.draftAngle || d.coldSlugLength || d.length || d.overrun);
+        setMM(m_sprueDiameter, d.diameter);
+        setDeg(m_sprueDraftAngle, d.draftAngle);
+        setMM(m_sprueColdSlugDepth, d.coldSlugLength);
+        setMM(m_sprueLength, d.length);
+        setMM(m_sprueOverrun, d.overrun);
+    }
+    // Runner
+    {
+        const RunnerDefaults& d = def.runnerDefaults;
+        setType(m_runnerTypeChoice, d.type,
+                d.diameter || d.width || d.height || d.draftAngle || d.coldSlugLength);
+        setMM(m_runnerDiameter, d.diameter);
+        setMM(m_runnerWidth, d.width);
+        setMM(m_runnerHeight, d.height);
+        setDeg(m_runnerDraftAngle, d.draftAngle);
+        setSide(m_runnerSideChoice, d.side);
+        setMM(m_runnerColdSlugDepth, d.coldSlugLength);
+    }
+    // Gate
+    {
+        const GateDefaults& d = def.gateDefaults;
+        setType(m_gateTypeChoice, d.type,
+                d.diameter || d.draftAngle || d.width || d.height || d.length || d.taperAngle);
+        setMM(m_gateDiameter, d.diameter);
+        setDeg(m_gateDraftAngle, d.draftAngle);
+        setMM(m_gateWidth, d.width);
+        setMM(m_gateHeight, d.height);
+        setMM(m_gateLength, d.length);
+        setDeg(m_gateTaperAngle, d.taperAngle);
+        setSide(m_gateSideChoice, d.side);
+    }
+    // Sub-runner
+    {
+        const SubRunnerDefaults& d = def.subRunnerDefaults;
+        setType(m_subRunnerTypeChoice, d.type,
+                d.diameter || d.width || d.height || d.draftAngle);
+        setMM(m_subRunnerDiameter, d.diameter);
+        setMM(m_subRunnerWidth, d.width);
+        setMM(m_subRunnerHeight, d.height);
+        setDeg(m_subRunnerDraftAngle, d.draftAngle);
+        setSide(m_subRunnerSideChoice, d.side);
+    }
+    // Vent
+    {
+        const VentDefaults& d = def.ventDefaults;
+        setType(m_ventTypeChoice, d.type,
+                d.length || d.width || d.overrunStart || d.overrunEnd);
+        setMM(m_ventLength, d.length);
+        setMM(m_ventWidth, d.width);
+        setMM(m_ventOverrunStart, d.overrunStart);
+        setMM(m_ventOverrunEnd, d.overrunEnd);
+    }
+    // Ejector
+    {
+        const EjectorDefaults& d = def.ejectorDefaults;
+        setType(m_ejectorTypeChoice, d.type, d.diameter || d.length);
+        setMM(m_ejectorDiameter, d.diameter);
+        setMM(m_ejectorLength, d.length);
+    }
+
+    // ---- Grid override --------------------------------------------------------
+    // Any grid key in the file means the override was on; unset keys keep the
+    // editor's starting values.
+    {
+        const GridDefaults& g = def.gridDefaults;
+        const bool any = g.shape || g.sizeX || g.sizeY || g.radius || g.spokes ||
+                         g.spacing || g.majorEvery;
+        if (any)
+        {
+            if (g.shape) m_gridDefaults.shape = (*g.shape == "circular")
+                ? GridShape::Circular : GridShape::Rectangular;
+            if (g.sizeX)      m_gridDefaults.sizeX = *g.sizeX;
+            if (g.sizeY)      m_gridDefaults.sizeY = *g.sizeY;
+            if (g.radius)     m_gridDefaults.radius = *g.radius;
+            if (g.spokes)     m_gridDefaults.spokes = *g.spokes;
+            if (g.spacing)    m_gridDefaults.spacing = *g.spacing;
+            if (g.majorEvery) m_gridDefaults.majorEvery = *g.majorEvery;
+        }
+        if (m_gridOverride) m_gridOverride->SetValue(any);
+        UpdateGridSummary();
+    }
 }

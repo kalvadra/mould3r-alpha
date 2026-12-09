@@ -45,6 +45,8 @@ public:
         bool buildMeshSolid = true);
 
     // STEP -> one or more triangulated meshes.
+    // The mesh is wound outward (REVERSED faces and mirrored sub-locations
+    // flipped) and welded: nodes shared by adjacent faces are one vertex.
     // linearDeflection: smaller = more triangles
     // angularDeflection: smaller = more triangles (in radians-ish OCC parameter)
     ImportResult ImportSTEP(const std::string& path,

@@ -75,6 +75,12 @@ struct ShotPreviewInput
     // meshes. objectIndex matches the network's part nodes. May be null.
     const std::vector<Flow::PartSurface>* partSurfaces = nullptr;
 
+    // The simulation copy (GLCanvas::BuildSimPartSurfaces): same parts, same
+    // order, with every insert's true body cut out. Drives the 2.5D midplanes
+    // and the 3D cavity mesh; partSurfaces stays the raw model mesh for the
+    // design checks. Null = fall back to partSurfaces (nothing cut).
+    const std::vector<Flow::PartSurface>* simPartSurfaces = nullptr;
+
     // Auto-embed flag markers (GLCanvas::GetLastEmbedFlagMeshes): one red
     // sphere, world space, around each vent / gate whose mouth couldn't be
     // embedded in its part. Shown translucent behind a single "Embed warnings"
@@ -660,7 +666,11 @@ private:
     // Part surfaces (from Generate Mould) and the planform midplane built from
     // each at m_midplaneAreaMm2 (-1 = not built). One MidplaneMesh per surface,
     // kept even when a build fails so the report can say why.
+    // m_partSurfaces = the raw model meshes (design checks' "Cavity only");
+    // m_simPartSurfaces = the same parts with the inserts cut out, which every
+    // simulation uses (midplanes, 3D cavity mesh, thin wall, inside-part tests).
     std::vector<Flow::PartSurface>  m_partSurfaces;
+    std::vector<Flow::PartSurface>  m_simPartSurfaces;
     std::vector<Flow::MidplaneMesh> m_midplanes;
     float                           m_midplaneAreaMm2 = -1.0f;
 

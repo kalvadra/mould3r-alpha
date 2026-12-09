@@ -114,7 +114,8 @@ bool ProjectFile::Save(const std::string& path,
     // tolerant (presence of pathKind/node lines drives it, not the version
     // number), so older readers ignore the new lines and older files load as
     // simple — the version is informational.
-    file << "version = 7\n";
+    // v8: [machine] -- the machine configuration the project was set up for.
+    file << "version = 8\n";
     // Fixture: a Library fixture stores its .fixture path (as before). A
     // procedural fixture stores a kind + its parameters instead — no path, no
     // geometry (Dynamic re-fits the scene on load). Absence of fixture_kind
@@ -176,6 +177,7 @@ bool ProjectFile::Save(const std::string& path,
     file << "gateTaperAngle   = " << data.params.gateTaperAngle << "\n";
     file << "gateSide         = " << data.params.gateSide << "\n";
     file << "gateAutoEmbed    = " << (data.params.gateAutoEmbed ? "true" : "false") << "\n";
+    file << "ejectorAutoEmbed = " << (data.params.ejectorAutoEmbed ? "true" : "false") << "\n";
     file << "subRunnerDiameter = " << data.params.subRunnerDiameter << "\n";
     file << "ejectorDiameter   = " << data.params.ejectorDiameter << "\n";
     file << "ejectorLength     = " << data.params.ejectorLength << "\n";
@@ -365,6 +367,11 @@ bool ProjectFile::Save(const std::string& path,
         file << "posX = " << ej.point.x << "\n";
         file << "posY = " << ej.point.y << "\n";
         file << "posZ = " << ej.point.z << "\n";
+        if (ej.siteAnchored)
+        {
+            file << "site = true\n";
+            file << "baseY = " << ej.baseY << "\n";
+        }
     }
 
     // -- [indexer.N] -----------------------------------------------------
@@ -399,6 +406,27 @@ bool ProjectFile::Save(const std::string& path,
         file << "scale  = " << in.localScale << "\n";
     }
 
+    // -- [machine] -----------------------------------------------------------
+    // The machine configuration (Machine > Select / Configure). `path` is its
+    // .mach file, the source of truth on load; the other keys are a snapshot
+    // of that file, used when it can't be found. Unknown to older parsers,
+    // which skip it via the Section::None fallback.
+    if (data.hasMachine)
+    {
+        const MachineConfiguration& m = data.machine;
+        file << "\n[machine]\n";
+        if (!m.path.empty())
+            file << "path           = " << MakeRelative(m.path, baseDir) << "\n";
+        file << "name           = " << m.name << "\n";
+        file << "manufacturer   = " << m.manufacturer << "\n";
+        file << "description    = " << ConfigurationFile::EscapeText(m.description) << "\n";
+        file << "injection_unit = " << m.injectionUnit << "\n";
+        file << "clamp          = " << m.clamp << "\n";
+        file << "ejection       = " << m.ejection << "\n";
+        for (const std::string& ref : m.recommendedFixtures)
+            file << "recommended_fixture = " << ref << "\n";
+    }
+
     return true;
 }
 
@@ -422,7 +450,7 @@ bool ProjectFile::Load(const std::string& path,
     // Section tracking
     enum class Section {
         None, Project, Parameters, Object, Sprue, Runner, Gate, Vent, Ejector,
-        Indexer, Insert
+        Indexer, Insert, Machine
     };
     Section currentSection = Section::None;
 
@@ -469,6 +497,7 @@ bool ProjectFile::Load(const std::string& path,
             else if (sec.rfind("ejector.", 0) == 0) { currentSection = Section::Ejector; hasEjector = true; }
             else if (sec.rfind("indexer.", 0) == 0) { currentSection = Section::Indexer; hasIndexer = true; }
             else if (sec.rfind("insert.", 0) == 0) { currentSection = Section::Insert; hasInsert = true; }
+            else if (sec == "machine") { currentSection = Section::Machine; out.hasMachine = true; }
             else                                       currentSection = Section::None;
 
             continue;
@@ -537,6 +566,7 @@ bool ProjectFile::Load(const std::string& path,
             else if (key == "gateSide")          p.gateSide = val;
             else if (key == "ventAutoEmbed")     p.ventAutoEmbed = ParseBool(val);
             else if (key == "gateAutoEmbed")     p.gateAutoEmbed = ParseBool(val);
+            else if (key == "ejectorAutoEmbed")  p.ejectorAutoEmbed = ParseBool(val);
             else if (key == "subRunnerDiameter") p.subRunnerDiameter = ParseFloat(val, p.subRunnerDiameter);
             else if (key == "ejectorDiameter")   p.ejectorDiameter = ParseFloat(val, p.ejectorDiameter);
             else if (key == "ejectorLength")     p.ejectorLength = ParseFloat(val, p.ejectorLength);
@@ -696,6 +726,8 @@ bool ProjectFile::Load(const std::string& path,
             if (key == "posX")    pendingEjector.point.x = ParseFloat(val, 0.0f);
             else if (key == "posY") pendingEjector.point.y = ParseFloat(val, 0.0f);
             else if (key == "posZ") pendingEjector.point.z = ParseFloat(val, 0.0f);
+            else if (key == "site")  pendingEjector.siteAnchored = ParseBool(val);
+            else if (key == "baseY") pendingEjector.baseY = ParseFloat(val, 0.0f);
             break;
 
         case Section::Indexer:
@@ -715,6 +747,18 @@ bool ProjectFile::Load(const std::string& path,
             else if (key == "rotY")   pendingInsert.localRotDeg.y = ParseFloat(val, 0.0f);
             else if (key == "rotZ")   pendingInsert.localRotDeg.z = ParseFloat(val, 0.0f);
             else if (key == "scale")  pendingInsert.localScale = ParseFloat(val, 1.0f);
+            break;
+
+        case Section::Machine:
+            if (key == "path")                out.machine.path = ResolveRelative(val, baseDir);
+            else if (key == "name")           out.machine.name = val;
+            else if (key == "manufacturer")   out.machine.manufacturer = val;
+            else if (key == "description")    out.machine.description = ConfigurationFile::UnescapeText(val);
+            else if (key == "injection_unit") out.machine.injectionUnit = val;
+            else if (key == "clamp")          out.machine.clamp = val;
+            else if (key == "ejection")       out.machine.ejection = val;
+            else if (key == "recommended_fixture" && !val.empty())
+                out.machine.recommendedFixtures.push_back(val);
             break;
 
         default:

@@ -225,6 +225,12 @@
     <ClCompile Include="SprueEditToolbar.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MachineFile.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="MachineDialogs.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="PerspectiveButton.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -438,6 +444,12 @@
       <Filter>Header Files\TransformHandlers</Filter>
     </ClInclude>
     <ClInclude Include="SprueEditToolbar.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MachineFile.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MachineDialogs.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PerspectiveButton.h">

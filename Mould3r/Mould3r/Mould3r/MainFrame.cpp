@@ -51,6 +51,7 @@
 #include "SprueEditToolbar.h"  // Edit Sprue floating toolbar
 #include "WindowEffects.h"     // DWM corner rounding for the main frame
 #include "MaterialFile.h"      // Materials menu: library folder location
+#include "MachineDialogs.h"    // Machine menu: Select / Configure Machine; MachineText
 #include "style.h"
 
 // ---------------------------------------------------------------------------
@@ -119,6 +120,86 @@ static wxBitmapBundle LoadSvgBundle(const wxString& svgPath,
     const wxScopedCharBuffer utf8 = svg.utf8_str();
     return wxBitmapBundle::FromSVG(utf8.data(), size);
 }
+
+// ---------------------------------------------------------------------------
+// CogButton — the small settings cog beside Injection Setup's Machine and
+// Fixture fields; a click opens Select Machine / Change Fixture.
+//
+// Self-painted (one HWND, like the other ribbon widgets): ribbon background,
+// a rounded hover fill, and the cog in the muted text tone (white on hover).
+// "Inactive" dims it and ignores clicks but keeps it ENABLED, so its tooltip
+// still explains why (a disabled window gets no tooltip on Windows). The cog
+// is an embedded SVG, so there's no icon file to ship.
+// ---------------------------------------------------------------------------
+class CogButton : public wxPanel
+{
+public:
+    CogButton(wxWindow* parent, std::function<void()> onClick)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxFULL_REPAINT_ON_RESIZE)
+        , m_onClick(std::move(onClick))
+    {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        m_normal = Icon("#B0B8C8");   // Style::TextMuted
+        m_hover = Icon("#FFFFFF");
+        m_dim = Icon("#5A6578");
+        Bind(wxEVT_PAINT, &CogButton::OnPaint, this);
+        Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent&) { m_hovered = true; Refresh(); });
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { m_hovered = false; Refresh(); });
+        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) { if (m_active && m_onClick) m_onClick(); });
+        SetCursor(wxCursor(wxCURSOR_HAND));
+    }
+
+    void SetActive(bool active, const wxString& tip)
+    {
+        m_active = active;
+        SetToolTip(tip);
+        SetCursor(wxCursor(active ? wxCURSOR_HAND : wxCURSOR_ARROW));
+        Refresh();
+    }
+
+private:
+    static wxBitmapBundle Icon(const char* fill)
+    {
+        wxString svg = wxString::FromUTF8(kSvg);
+        svg.Replace("FILL", fill);
+        const wxScopedCharBuffer utf8 = svg.utf8_str();
+        return wxBitmapBundle::FromSVG(utf8.data(), wxSize(14, 14));
+    }
+
+    void OnPaint(wxPaintEvent&)
+    {
+        wxAutoBufferedPaintDC dc(this);
+        dc.SetBackground(wxBrush(kRibbonBg));
+        dc.Clear();
+        const wxSize sz = GetClientSize();
+        if (m_active && m_hovered)
+        {
+            std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
+            if (gc)
+            {
+                gc->SetBrush(wxBrush(Style::BtnHover));
+                gc->SetPen(*wxTRANSPARENT_PEN);
+                gc->DrawRoundedRectangle(0, 0, sz.x, sz.y, 4.0);
+            }
+        }
+        const wxBitmapBundle& b = !m_active ? m_dim : (m_hovered ? m_hover : m_normal);
+        const wxBitmap bmp = b.GetBitmapFor(this);
+        if (bmp.IsOk())
+        {
+            const wxSize bs = bmp.GetLogicalSize();
+            dc.DrawBitmap(bmp, (sz.x - bs.x) / 2, (sz.y - bs.y) / 2, true);
+        }
+    }
+
+    // 8-tooth gear with a centre hole; FILL is replaced per state.
+    static constexpr const char* kSvg =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"FILL\" fill-rule=\"evenodd\" d=\"M10.13 4.22 L10.34 1.53 L13.66 1.53 L13.87 4.22 L16.18 5.18 L18.23 3.42 L20.58 5.77 L18.82 7.82 L19.78 10.13 L22.47 10.34 L22.47 13.66 L19.78 13.87 L18.82 16.18 L20.58 18.23 L18.23 20.58 L16.18 18.82 L13.87 19.78 L13.66 22.47 L10.34 22.47 L10.13 19.78 L7.82 18.82 L5.77 20.58 L3.42 18.23 L5.18 16.18 L4.22 13.87 L1.53 13.66 L1.53 10.34 L4.22 10.13 L5.18 7.82 L3.42 5.77 L5.77 3.42 L7.82 5.18 Z M15.40 12.00 A3.4 3.4 0 1 0 8.60 12.00 A3.4 3.4 0 1 0 15.40 12.00 Z\"/></svg>";
+
+    std::function<void()> m_onClick;
+    wxBitmapBundle m_normal, m_hover, m_dim;
+    bool m_hovered = false;
+    bool m_active = true;
+};
 
 
 // ---------------------------------------------------------------------------
@@ -417,6 +498,8 @@ MainFrame::MainFrame(const FixtureDefinition& fixture)
     Bind(wxEVT_MENU, &MainFrame::OnImport, this, ID_Import);
     Bind(wxEVT_MENU, &MainFrame::OnCreateFixture, this, ID_CreateFixture);
     Bind(wxEVT_MENU, &MainFrame::OnChangeFixture, this, ID_ChangeFixture);
+    Bind(wxEVT_MENU, &MainFrame::OnSelectMachine, this, ID_SelectMachine);
+    Bind(wxEVT_MENU, &MainFrame::OnConfigureMachine, this, ID_ConfigureMachine);
     Bind(wxEVT_MENU, &MainFrame::OnEditFixture, this, ID_EditFixture);
     Bind(wxEVT_UPDATE_UI, &MainFrame::OnUpdateEditFixture, this, ID_EditFixture);
     Bind(wxEVT_MENU, &MainFrame::OnSaveProject, this, ID_SaveProject);
@@ -1041,6 +1124,14 @@ wxMenuBar* MainFrame::BuildPrepareMenuBar()
     fixtureMenu->Append(ID_EditFixture, "Edit Fixture Dimensions...");
     menuBar->Append(fixtureMenu, "&Fixture");
 
+    // Machine menu — the moulding machine, as the Fixture menu is the mould.
+    // Select opens the machine picker (the fixture picker's counterpart, over
+    // Machines/Configurations); Configure edits the current machine's parts.
+    auto* machineMenu = new wxMenu();
+    machineMenu->Append(ID_SelectMachine, "Select Machine...");
+    machineMenu->Append(ID_ConfigureMachine, "Configure Machine...");
+    menuBar->Append(machineMenu, "&Machine");
+
     // Grid menu — edit the ground-plane grid's shape, size and spacing.
     menuBar->Append(BuildGridMenu(), "&Grid");
 
@@ -1265,8 +1356,19 @@ void MainFrame::SetPerspective(Perspective which)
     if (m_btnExport)        m_btnExport->Show(preview);
     if (m_btnGenerateCasts) m_btnGenerateCasts->Show(casting);
     if (m_btnExportCasts)   m_btnExportCasts->Show(casting);
-    if (m_btnGenerate && m_btnGenerate->GetParent())
-        m_btnGenerate->GetParent()->Layout();
+
+    // Injection Setup: Prepare and Preview only. Swapping the fixture resets
+    // the generated mould, so it's a Prepare edit: in Preview the fixture cog
+    // is inactive (the field shows the fixture this mould was cut from). The
+    // machine doesn't touch the mould, so its cog works in both.
+    if (m_injectionSetup) m_injectionSetup->Show(!casting);
+    if (m_fixtureCog)
+        m_fixtureCog->SetActive(prepare, prepare
+            ? wxString("Change Fixture...")
+            : wxString("The fixture this mould was generated with. Switch to Prepare to change it."));
+    if (m_machineCog)
+        m_machineCog->SetActive(true, "Select Machine...");
+    LayoutRibbon();
 
     UpdatePerspectiveButtons();
 
@@ -1348,8 +1450,12 @@ void MainFrame::UpdatePerspectiveButtons()
 // ---------------------------------------------------------------------------
 wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
 {
-    auto* panel = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 48));
+    // 56px (was 48), as the Injection Setup section was sized for; its
+    // areas sit centred in it. The min height below grows it further if the
+    // fonts need more.
+    auto* panel = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 56));
     panel->SetBackgroundColour(kRibbonBg);
+    m_ribbon = panel;
 
     auto* hSizer = new wxBoxSizer(wxHORIZONTAL);
 
@@ -1363,6 +1469,7 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
             auto* logo = new wxStaticBitmap(panel, wxID_ANY,
                 logoBndle.GetBitmapFor(panel));
             hSizer->Add(logo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
+            m_ribbonLogo = logo;   // LayoutRibbon drops it on a narrow window
         }
     }
 
@@ -1388,6 +1495,13 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     hSizer->Add(m_btnPreview, 0, wxEXPAND);
     hSizer->Add(m_btnCasting, 0, wxEXPAND);
 
+    // ---- Injection Setup (centre) ---------------------------------------------
+    // A fixed spacer (sized by LayoutRibbon so the section sits on the
+    // ribbon's centre line), the section, then the stretch that pushes the
+    // primary actions flush right.
+    m_ribbonCentreSpacer = hSizer->AddSpacer(0);
+    m_injectionSetup = BuildInjectionSetup(panel);
+    hSizer->Add(m_injectionSetup, 0, wxEXPAND);
     hSizer->AddStretchSpacer();
 
     // ---- Primary action (right-aligned) ------------------------------------
@@ -1449,6 +1563,8 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     hSizer->Add(btnExportCasts, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
 
     panel->SetSizer(hSizer);
+    panel->SetMinSize(wxSize(-1, std::max(56, hSizer->CalcMin().GetHeight())));
+    panel->Bind(wxEVT_SIZE, [this](wxSizeEvent&) { LayoutRibbon(); });
 
     // ---- Bind events -------------------------------------------------------
     Bind(wxEVT_BUTTON, &MainFrame::OnImport, this, ID_Import);
@@ -1474,6 +1590,7 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     Bind(wxEVT_BUTTON, &MainFrame::OnPlaceSprue, this, ID_PlaceSprue);
     Bind(wxEVT_BUTTON, &MainFrame::OnClearSprue, this, ID_ClearSprue);
     Bind(wxEVT_BUTTON, &MainFrame::OnEditSprue, this, ID_EditSprue);
+    Bind(wxEVT_BUTTON, &MainFrame::OnSelectInjectionPoint, this, ID_SelectInjectionPoint);
     Bind(wxEVT_BUTTON, &MainFrame::OnPlaceRunner, this, ID_PlaceRunner);
     Bind(wxEVT_BUTTON, &MainFrame::OnClearRunners, this, ID_ClearRunners);
     Bind(wxEVT_BUTTON, &MainFrame::OnPlaceGate, this, ID_PlaceGate);
@@ -1502,6 +1619,398 @@ wxPanel* MainFrame::CreateRibbon(wxWindow* parent)
     Bind(wxEVT_CHOICE, &MainFrame::OnExportModeChanged, this, ID_Export);
 
     return panel;
+}
+
+// ---------------------------------------------------------------------------
+// Injection Setup — the ribbon's centre section.
+//
+//   ┃ MACHINE                              ┆ FIXTURE                  ┃
+//   ┃ ▒ BB3D Mk 3 SC100 + Air Vise ▒ [⚙]  ┆ ▒ Parametric Box ▒ [⚙]  ┃
+//
+// (No title label: the two areas say what the section is.)
+// Vertical bars at both ends set it apart from the left (tabs) and right
+// (primary action) groups; a dimmer one splits the two areas. The Machine
+// area is an OUTPUT — the loaded machine's name; Machine > Select Machine... /
+// Configure Machine... change it. The Fixture area is an output too (the
+// loaded fixture's name). The cog beside each opens Select Machine / Change
+// Fixture. The machine library folders are created here so they're in place
+// to fill.
+// ---------------------------------------------------------------------------
+wxPanel* MainFrame::BuildInjectionSetup(wxWindow* parent)
+{
+    AppPaths::EnsureMachineFolders();
+
+    auto* sec = new wxPanel(parent, wxID_ANY);
+    sec->SetBackgroundColour(kRibbonBg);
+
+    auto font = [](int pt, wxFontWeight w)
+    {
+        return wxFont(Style::Ui(pt), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, w, false, "Segoe UI");
+    };
+    auto text = [&](const wxString& s, const wxColour& c, int pt, wxFontWeight w)
+    {
+        auto* t = new wxStaticText(sec, wxID_ANY, s);
+        t->SetForegroundColour(c);
+        t->SetBackgroundColour(kRibbonBg);
+        t->SetFont(font(pt, w));
+        return t;
+    };
+    auto bar = [&](const wxColour& c)
+    {
+        auto* b = new wxPanel(sec, wxID_ANY, wxDefaultPosition, wxSize(1, -1));
+        b->SetBackgroundColour(c);
+        return b;
+    };
+
+    // A read-only value field (darker than an input, so it doesn't read as
+    // one) with a cog beside it. Heights are set once both exist (below).
+    auto outputField = [&](wxPanel*& field, wxStaticText*& label, CogButton*& cog,
+                           std::function<void()> onCog) -> wxBoxSizer*
+    {
+        field = new wxPanel(sec, wxID_ANY);
+        field->SetBackgroundColour(Style::SectionHeaderBg);
+        auto* fs = new wxBoxSizer(wxHORIZONTAL);
+        label = new wxStaticText(field, wxID_ANY, wxEmptyString,
+            wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE);
+        label->SetBackgroundColour(Style::SectionHeaderBg);
+        label->SetFont(font(8, wxFONTWEIGHT_SEMIBOLD));
+        fs->Add(label, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 8);
+        field->SetSizer(fs);
+
+        cog = new CogButton(sec, std::move(onCog));
+        auto* row = new wxBoxSizer(wxHORIZONTAL);
+        row->Add(field, 1, wxEXPAND);
+        row->Add(cog, 0, wxEXPAND | wxLEFT, 3);
+        return row;
+    };
+
+    auto* areas = new wxBoxSizer(wxHORIZONTAL);
+
+    // ---- Machine area -------------------------------------------------------
+    // An OUTPUT: the loaded machine's name; the tooltip holds the manufacturer,
+    // description and parts. The cog opens Select Machine (as the menu does).
+    {
+        auto* area = new wxBoxSizer(wxVERTICAL);
+        area->Add(text("MACHINE", Style::Accent, 7, wxFONTWEIGHT_BOLD), 0, wxBOTTOM, 1);
+        area->AddStretchSpacer(1);
+        area->Add(outputField(m_machineField, m_machineLabel, m_machineCog,
+            [this] { wxCommandEvent e; OnSelectMachine(e); }), 0, wxEXPAND);
+        areas->Add(area, 0, wxEXPAND | wxLEFT | wxRIGHT, 4);
+    }
+
+    areas->Add(bar(Style::Divider), 0, wxEXPAND | wxTOP | wxBOTTOM | wxRIGHT, 2);
+    areas->AddSpacer(8);
+
+    // ---- Fixture area -------------------------------------------------------
+    // An OUTPUT too: the loaded fixture's name. The cog opens the fixture
+    // picker (Fixture > Change Fixture...).
+    {
+        auto* area = new wxBoxSizer(wxVERTICAL);
+        area->Add(text("FIXTURE", Style::Accent, 7, wxFONTWEIGHT_BOLD), 0, wxBOTTOM, 1);
+        area->AddStretchSpacer(1);
+        area->Add(outputField(m_fixtureField, m_fixtureLabel, m_fixtureCog,
+            [this] { wxCommandEvent e; OnChangeFixture(e); }), 0, wxEXPAND);
+        areas->Add(area, 0, wxEXPAND | wxRIGHT, 4);
+    }
+
+    // Field height: a dropdown's (what these replaced, so the section keeps
+    // its height); the cogs are square at that height.
+    {
+        wxChoice probe(sec, wxID_ANY);
+        probe.SetFont(font(8, wxFONTWEIGHT_NORMAL));
+        const int h = probe.GetBestSize().GetHeight();
+        m_machineField->SetMinSize(wxSize(210, h));
+        m_fixtureField->SetMinSize(wxSize(170, h));
+        m_machineCog->SetMinSize(wxSize(h, h));
+        m_fixtureCog->SetMinSize(wxSize(h, h));
+    }
+
+    // ---- The areas, centred on the ribbon's height ---------------------------
+    auto* body = new wxBoxSizer(wxVERTICAL);
+    body->AddStretchSpacer(1);
+    body->Add(areas, 0, wxEXPAND);
+    body->AddStretchSpacer(1);
+
+    // End bars in the accent tone (the ribbon's own underline colour) so they
+    // read as the section's edges; the area split stays the dimmer divider.
+    auto* outer = new wxBoxSizer(wxHORIZONTAL);
+    outer->Add(bar(Style::Accent), 0, wxEXPAND | wxTOP | wxBOTTOM | wxLEFT, 6);
+    outer->Add(body, 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
+    outer->Add(bar(Style::Accent), 0, wxEXPAND | wxTOP | wxBOTTOM | wxRIGHT, 6);
+    sec->SetSizer(outer);
+
+    // A machine / part file edited outside the app shows up once the user
+    // comes back to this window.
+    Bind(wxEVT_ACTIVATE, [this](wxActivateEvent& e)
+    {
+        if (e.GetActive()) RefreshMachine();
+        e.Skip();
+    });
+
+    // Start on the machine last loaded (like the fixture), if it's still there.
+    {
+        const std::string last = AppConfig::LoadString("lastMachine");
+        MachineConfiguration cfg;
+        std::string err;
+        std::error_code ec;
+        if (!last.empty() && std::filesystem::exists(last, ec) && ConfigurationFile::Load(last, cfg, err))
+            LoadMachine(cfg, /*interactive=*/false);
+        else
+            UpdateMachineDisplay();
+    }
+    UpdateFixtureDisplay();
+    return sec;
+}
+
+// ---------------------------------------------------------------------------
+// The loaded machine (Machine > Select / Configure, projects, last session).
+// One configuration; its parts are resolved from the libraries when it loads,
+// and the ribbon's Machine area shows its name (an output, not an input).
+// ---------------------------------------------------------------------------
+void MainFrame::LoadMachine(const MachineConfiguration& cfg, bool interactive)
+{
+    m_machineLibs.Scan();
+    m_machine = cfg;
+    m_hasMachine = true;
+
+    wxArrayString missing;
+    auto resolve = [&missing](auto& dst, const auto& items, const std::string& folder,
+                              const std::string& ref)
+    {
+        dst.reset();
+        const int i = ConfigurationFile::Find(items, folder, ref);
+        if (i >= 0) dst = items[(size_t)i];
+        else if (!ref.empty()) missing.Add(wxString::FromUTF8(ref.c_str()));
+    };
+    resolve(m_machineUnit, m_machineLibs.units, m_machineLibs.unitsFolder, cfg.injectionUnit);
+    resolve(m_machineClamp, m_machineLibs.clamps, m_machineLibs.clampsFolder, cfg.clamp);
+    resolve(m_machineEjection, m_machineLibs.ejections, m_machineLibs.ejectionFolder, cfg.ejection);
+
+    std::error_code ec;
+    if (!cfg.path.empty() && std::filesystem::exists(cfg.path, ec))
+        AppConfig::SaveString("lastMachine", cfg.path);
+    UpdateMachineDisplay();
+    UpdateFixtureDisplay();   // its tooltip says whether this machine recommends it
+    if (m_canvas) m_canvas->InvalidateEjectorSites();   // Place Ejector's pin-location dots
+
+    if (interactive && !missing.IsEmpty())
+        wxMessageBox("The machine \"" + wxString::FromUTF8(cfg.name.c_str()) +
+                     "\" uses files that aren't in the machine library, so those parts are "
+                     "unavailable:\n\n" + wxJoin(missing, '\n'),
+                     "Machine", wxOK | wxICON_WARNING, this);
+}
+
+void MainFrame::RefreshMachine()
+{
+    if (!m_hasMachine) return;
+    // Re-read the .mach (it may have been edited) and re-resolve the parts;
+    // silent, since this runs whenever the window is re-activated.
+    MachineConfiguration cfg = m_machine;
+    std::error_code ec;
+    if (!cfg.path.empty() && std::filesystem::exists(cfg.path, ec))
+    {
+        MachineConfiguration fresh;
+        std::string err;
+        if (ConfigurationFile::Load(cfg.path, fresh, err)) cfg = fresh;
+    }
+    LoadMachine(cfg, /*interactive=*/false);
+}
+
+void MainFrame::UpdateMachineDisplay()
+{
+    if (!m_machineLabel || !m_machineField) return;
+    wxString tip;
+    if (!m_hasMachine)
+    {
+        m_machineLabel->SetLabel("No machine loaded");
+        m_machineLabel->SetForegroundColour(Style::TextMuted);
+        tip = "No machine is loaded. Choose one with Machine > Select Machine... (Prepare).";
+    }
+    else
+    {
+        m_machineLabel->SetLabel(wxString::FromUTF8(m_machine.name.c_str()));
+        m_machineLabel->SetForegroundColour(Style::TextPrimary);
+        tip = MachineText::MachineTip(m_machine, m_machineLibs);
+        std::error_code ec;
+        if (m_machine.path.empty() || !std::filesystem::exists(m_machine.path, ec))
+            tip << "\n\nThis machine's file isn't in the machine library: it was loaded "
+                   "from the project. Configure Machine... saves it to the library.";
+    }
+    m_machineLabel->SetToolTip(tip);
+    m_machineField->SetToolTip(tip);
+    m_machineField->Refresh();
+}
+
+void MainFrame::UpdateFixtureDisplay()
+{
+    if (!m_fixtureLabel || !m_fixtureField) return;
+    const FixtureDefinition& f = m_fixtureDef;
+    wxString name, tip;
+    if (!f.IsValid())
+    {
+        name = "No fixture loaded";
+        tip = "No fixture is loaded. Choose one with Fixture > Change Fixture... (Prepare).";
+    }
+    else if (f.kind == FixtureKind::Parametric)
+    {
+        name = "Parametric Box";
+        tip = wxString::Format("Parametric box, %g x %g x %g mm (X x Y x Z), split at the parting plane.",
+                               (double)f.parametric.sizeX, (double)f.parametric.sizeY, (double)f.parametric.sizeZ);
+    }
+    else if (f.kind == FixtureKind::Dynamic)
+    {
+        name = "Dynamic Box";
+        tip = wxString::Format("Dynamic box: fits the scene with %g / %g / %g mm clearance (X / Y / Z).",
+                               (double)f.dynamic.clearanceX, (double)f.dynamic.clearanceY, (double)f.dynamic.clearanceZ);
+    }
+    else
+    {
+        // A library fixture: its .fixture file's name.
+        name = f.fixturePath.empty() ? wxString("Library fixture")
+                                     : AppPaths::ToWx(AppPaths::ToPath(wxString(f.fixturePath)).stem());
+        tip = name + "\nMould Half A: " + wxString(f.modelAPath) +
+              "\nMould Half B: " + wxString(f.modelBPath);
+        if (!f.fixturePath.empty()) tip << "\nFile: " << wxString(f.fixturePath);
+        if (!f.manufacturer.empty()) tip << "\nManufacturer: " << wxString::FromUTF8(f.manufacturer.c_str());
+    }
+    // Whether the loaded machine recommends this fixture (when it recommends any).
+    if (f.IsValid() && m_hasMachine && !m_machine.recommendedFixtures.empty())
+    {
+        const wxString machineName = wxString::FromUTF8(m_machine.name.c_str());
+        const bool recommended = f.kind == FixtureKind::Library &&
+            ConfigurationFile::RecommendedFixtureIndex(m_machine, AppPaths::Fixtures().string(),
+                                                       f.fixturePath) >= 0;
+        tip << "\n\n" << (recommended ? "Recommended for " + machineName + "."
+                                       : "Not one of " + machineName + "'s recommended fixtures.");
+    }
+    m_fixtureLabel->SetLabel(name);
+    m_fixtureLabel->SetForegroundColour(f.IsValid() ? Style::TextPrimary : Style::TextMuted);
+    m_fixtureLabel->SetToolTip(tip);
+    m_fixtureField->SetToolTip(tip);
+    m_fixtureField->Refresh();
+}
+
+const InjectionUnit* MainFrame::GetMachineInjectionUnit() const
+{
+    return m_hasMachine && m_machineUnit ? &*m_machineUnit : nullptr;
+}
+
+const Clamp* MainFrame::GetMachineClamp() const
+{
+    return m_hasMachine && m_machineClamp ? &*m_machineClamp : nullptr;
+}
+
+const EjectionSystem* MainFrame::GetMachineEjection() const
+{
+    return m_hasMachine && m_machineEjection ? &*m_machineEjection : nullptr;
+}
+
+void MainFrame::OnSelectMachine(wxCommandEvent&)
+{
+    MachineSelectDialog dlg(this, m_hasMachine ? m_machine.path : std::string());
+    if (dlg.ShowModal() != wxID_OK) return;
+    const bool changed = IsMachineChange(dlg.GetConfiguration());
+    LoadMachine(dlg.GetConfiguration(), /*interactive=*/true);
+    if (changed) OfferRecommendedFixture();
+}
+
+void MainFrame::OnConfigureMachine(wxCommandEvent&)
+{
+    // Edit the loaded machine, or start a new one when none is loaded. A
+    // machine whose file isn't in the library (from a project made elsewhere)
+    // is saved into the library as a new file rather than to its old path.
+    MachineConfiguration seed = m_hasMachine ? m_machine : MachineConfiguration{};
+    std::error_code ec;
+    if (!seed.path.empty() && !std::filesystem::exists(seed.path, ec))
+        seed.path.clear();
+    MachineConfigDialog dlg(this, seed);
+    if (dlg.ShowModal() != wxID_OK) return;
+    const bool changed = IsMachineChange(dlg.GetConfiguration());
+    LoadMachine(dlg.GetConfiguration(), /*interactive=*/true);
+    if (changed) OfferRecommendedFixture();
+}
+
+bool MainFrame::IsMachineChange(const MachineConfiguration& cfg) const
+{
+    return !m_hasMachine || !ConfigurationFile::SameRef(m_machine.path, cfg.path) ||
+           m_machine.recommendedFixtures != cfg.recommendedFixtures;
+}
+
+void MainFrame::OfferRecommendedFixture()
+{
+    if (!m_hasMachine || m_machine.recommendedFixtures.empty()) return;
+    const std::string folder = AppPaths::Fixtures().string();
+
+    // Already on one of them: nothing to offer.
+    const FixtureDefinition& cur = m_fixtureDef;
+    if (cur.IsValid() && cur.kind == FixtureKind::Library &&
+        ConfigurationFile::RecommendedFixtureIndex(m_machine, folder, cur.fixturePath) >= 0)
+        return;
+
+    // The recommended fixtures that are in the library (name order). None
+    // there (all missing): nothing to switch to.
+    std::vector<LibraryFixture> options;
+    for (LibraryFixture& f : ScanFixtureLibrary())
+        if (ConfigurationFile::RecommendedFixtureIndex(m_machine, folder, f.path) >= 0)
+            options.push_back(std::move(f));
+    if (options.empty()) return;
+
+    // The loaded fixture's name, as the ribbon shows it (empty = none).
+    wxString current;
+    if (cur.IsValid())
+        current = cur.kind == FixtureKind::Parametric ? wxString("Parametric Box")
+                : cur.kind == FixtureKind::Dynamic    ? wxString("Dynamic Box")
+                : cur.fixturePath.empty()             ? wxString("Library fixture")
+                : AppPaths::ToWx(AppPaths::ToPath(wxString(cur.fixturePath)).stem());
+
+    // What switching does here: a fixture swap resets the generated mould,
+    // and it's a Prepare edit (the fixture cog is inactive in Preview).
+    const bool inPreview = (m_perspective == Perspective::Preview);
+    wxString note;
+    if (m_mouldState != MouldState::NeverGenerated)
+        note = inPreview ? "Switching clears the generated mould and returns to Prepare."
+                         : "Switching clears the generated mould.";
+    else if (inPreview)
+        note = "Switching returns to Prepare.";
+
+    RecommendedFixtureDialog dlg(this, m_machine, current, options, note);
+    if (dlg.ShowModal() != wxID_OK) return;
+    const int pick = std::clamp(dlg.GetChoice(), 0, (int)options.size() - 1);
+    if (inPreview) SetPerspective(Perspective::Prepare);
+    ApplyChosenFixture(options[(size_t)pick].def);
+}
+
+void MainFrame::LayoutRibbon()
+{
+    if (!m_ribbon || !m_ribbonCentreSpacer) return;
+    wxSizer* sizer = m_ribbon->GetSizer();
+    if (!sizer) return;
+
+    m_ribbonCentreSpacer->SetMinSize(wxSize(0, 0));
+
+    // On a window too narrow for everything (e.g. the default 1200px with the
+    // section showing), drop the logo before anything collides; bring it back
+    // once there's room. Measured without toggling it, so nothing flickers.
+    if (m_ribbonLogo)
+    {
+        const int logoW = m_ribbonLogo->GetBestSize().GetWidth() + 16;   // + its right border
+        const int needWithLogo = sizer->CalcMin().GetWidth() + (m_ribbonLogo->IsShown() ? 0 : logoW);
+        const bool fits = needWithLogo <= m_ribbon->GetClientSize().GetWidth();
+        if (fits != m_ribbonLogo->IsShown()) m_ribbonLogo->Show(fits);
+    }
+
+    m_ribbon->Layout();
+    if (!m_injectionSetup || !m_injectionSetup->IsShown() || !m_btnCasting) return;
+
+    // With the spacer at zero, the stretch holds all the free room; move as
+    // much of it as centring needs in front of the section.
+    const int ribbonW = m_ribbon->GetClientSize().GetWidth();
+    const int freeW = std::max(0, ribbonW - sizer->CalcMin().GetWidth());
+    const int leftEnd = m_btnCasting->GetRect().GetRight() + 1;
+    const int sectionW = m_injectionSetup->GetSize().GetWidth();
+    const int want = (ribbonW - sectionW) / 2 - leftEnd;
+    m_ribbonCentreSpacer->SetMinSize(wxSize(std::clamp(want, 0, freeW), 0));
+    m_ribbon->Layout();
 }
 
 wxPanel* MainFrame::CreateSidePanel(wxWindow* parent)
@@ -1598,6 +2107,7 @@ void MainFrame::SetActiveTool(TransformMode mode)
     case TransformMode::PlaceEjector:  activeId = ID_PlaceEjector;      break;
     case TransformMode::PlaceInsert:   activeId = ID_PlaceInsert;       break;
     case TransformMode::PlaceIndexer:  activeId = ID_PlaceIndexer;      break;
+    case TransformMode::SelectInjectionPoint: activeId = ID_SelectInjectionPoint; break;
     case TransformMode::AlignFace:     activeId = ID_ToolAlignFace;     break;
     case TransformMode::AlignMidplane: activeId = ID_ToolAlignMidplane; break;
     default:                                                            break;
@@ -1631,6 +2141,8 @@ void MainFrame::UpdateCanvasToast(TransformMode mode)
         m_canvasToast->ShowMessage("Select face to align with the parting plane.");
     else if (mode == TransformMode::AlignMidplane)
         m_canvasToast->ShowMessage("Select two faces to align the midplane with the parting plane.");
+    else if (mode == TransformMode::SelectInjectionPoint)
+        m_canvasToast->ShowMessage("Select an injection point for the sprue");
     else
         m_canvasToast->HideToast();
 
@@ -2030,8 +2542,8 @@ void MainFrame::UpdateSprueEditToolbar()
     {
         m_sprueEditToolbar->Configure(
             m_canvas->CanMoveSprue(),
-            m_canvas->HasInjectionChoices() || m_canvas->AllowsPerimeterInjection() ||
-                m_canvas->AllowsTopInjection(),
+            m_canvas->HasSprueForEdit(),
+            m_canvas->IsActiveSprueRadial(),
             m_canvas->GetSprueEditTool());
         if (!m_sprueEditToolbar->IsShown())
             m_sprueEditToolbar->Show();
@@ -2514,9 +3026,9 @@ void MainFrame::OnEditSprue(wxCommandEvent&)
 {
     if (!m_canvas) return;
 
-    // Enter the Edit Sprue environment (floating toolbar with Move + Select
-    // Injection Point). Worth opening only when there's something to edit: a
-    // placed sprue to move, or a choice of injection points to switch between.
+    // Enter the Edit Sprue environment (floating toolbar: Move). It edits the
+    // placed sprue's path, so it opens only once there is a sprue. Choosing the
+    // injection point is the card's own "Select Injection Point" button.
     // Toggle back out if already in it.
     if (m_canvas->GetTransformMode() == TransformMode::EditSprue)
     {
@@ -2524,11 +3036,30 @@ void MainFrame::OnEditSprue(wxCommandEvent&)
         return;
     }
 
-    if (!m_canvas->HasSprueForEdit() && !m_canvas->HasInjectionChoices() &&
-        !m_canvas->AllowsPerimeterInjection() && !m_canvas->AllowsTopInjection())
+    if (!m_canvas->HasSprueForEdit())
         return;   // nothing to edit
 
     SetActiveTool(TransformMode::EditSprue);
+}
+
+void MainFrame::OnSelectInjectionPoint(wxCommandEvent&)
+{
+    if (!m_canvas) return;
+
+    // Toggle: a second press leaves the mode without picking.
+    if (m_canvas->GetTransformMode() == TransformMode::SelectInjectionPoint)
+    {
+        SetActiveTool(TransformMode::Select);
+        return;
+    }
+
+    // Something to pick: fixed injection points, the fixture perimeter, or the
+    // top plane. A pick activates the point and (re)places the sprue there.
+    if (!m_canvas->HasInjectionChoices() && !m_canvas->AllowsPerimeterInjection() &&
+        !m_canvas->AllowsTopInjection())
+        return;
+
+    SetActiveTool(TransformMode::SelectInjectionPoint);
 }
 
 // ---------------------------------------------------------------------------
@@ -2814,6 +3345,11 @@ bool MainFrame::IsGateAutoEmbed() const
     return !m_gateAutoEmbed || m_gateAutoEmbed->GetValue();
 }
 
+bool MainFrame::IsEjectorAutoEmbed() const
+{
+    return !m_ejectorAutoEmbed || m_ejectorAutoEmbed->GetValue();
+}
+
 // Shared builder for the two "Auto-embed" checkboxes, styled like the card's
 // muted 8pt field labels. `what` is "vent" / "gate" for the tooltip.
 wxCheckBox* MainFrame::MakeAutoEmbedCheck(wxWindow* parent, const wxString& what)
@@ -3079,6 +3615,7 @@ void MainFrame::OnCreateFixture(wxCommandEvent&)
         return;
     }
 
+    editor->SetManufacturer(createDlg.GetManufacturer());
     editor->Show();
 }
 
@@ -3101,21 +3638,27 @@ void MainFrame::LoadFixtureIntoScene(const FixtureDefinition& fixture)
 
     // Every fixture-kind change funnels through here (change / edit / new /
     // startup prompt / project load), and each site sets m_fixtureDef before
-    // calling. Sync the Casting tab's enabled state to the new kind.
+    // calling. Sync the Casting tab's enabled state to the new kind, and the
+    // ribbon's Fixture field to the new fixture.
     RefreshCastingAvailability();
+    UpdateFixtureDisplay();
 }
 
 void MainFrame::OnChangeFixture(wxCommandEvent&)
 {
     const std::string lastFixture = AppConfig::LoadLastFixture();
 
-    StartupDialog dlg(this);
+    StartupDialog dlg(this, LoadedMachine());
     dlg.PreSelectFixture(lastFixture);
 
     if (dlg.ShowModal() != wxID_OK)
         return;
 
-    FixtureDefinition fixture = dlg.GetFixture();
+    ApplyChosenFixture(dlg.GetFixture());
+}
+
+void MainFrame::ApplyChosenFixture(const FixtureDefinition& fixture)
+{
     // Procedural fixtures have no path — don't overwrite the remembered library
     // fixture with an empty string. Project save persists procedural fixtures.
     if (!fixture.fixturePath.empty())
@@ -3195,7 +3738,7 @@ void MainFrame::PromptForFixtureIfMissing()
     if (m_fixtureDef.IsValid())
         return;
 
-    StartupDialog dlg(this);
+    StartupDialog dlg(this, LoadedMachine());
     dlg.PreSelectFixture(AppConfig::LoadLastFixture());
 
     if (dlg.ShowModal() != wxID_OK)
@@ -3239,7 +3782,7 @@ void MainFrame::OnNewProject(wxCommandEvent&)
     else
     {
         // No valid default — show the selection dialog
-        StartupDialog dlg(this);
+        StartupDialog dlg(this, LoadedMachine());
         dlg.PreSelectFixture(lastFixture);
 
         if (dlg.ShowModal() != wxID_OK)
@@ -3370,6 +3913,7 @@ void MainFrame::ApplyHistoryEntry(const History::Entry& e)
         // tab follows the fixture kind, and a mould generated against the
         // other fixture no longer applies.
         RefreshCastingAvailability();
+        UpdateFixtureDisplay();
         m_mouldState = MouldState::NeverGenerated;
     }
 }
@@ -3580,6 +4124,7 @@ void MainFrame::OnSaveProject(wxCommandEvent&)
         p.gateSide = GateSideLabel(GetGateSide());
         p.ventAutoEmbed = IsVentAutoEmbed();
         p.gateAutoEmbed = IsGateAutoEmbed();
+        p.ejectorAutoEmbed = IsEjectorAutoEmbed();
         p.subRunnerDiameter = GetSubRunnerDiameter();
         p.ejectorDiameter = GetEjectorDiameter();
         p.ejectorLength = GetEjectorLength();
@@ -3709,6 +4254,8 @@ void MainFrame::OnSaveProject(wxCommandEvent&)
     {
         ProjectEjectorData pe;
         pe.point = ef.point;
+        pe.siteAnchored = ef.siteAnchored;
+        pe.baseY = ef.baseY;
         data.ejectors.push_back(pe);
     }
 
@@ -3733,6 +4280,10 @@ void MainFrame::OnSaveProject(wxCommandEvent&)
         pi.localScale = in.localScale;
         data.inserts.push_back(pi);
     }
+
+    // The machine: its .mach path plus a snapshot (see ProjectData::machine).
+    data.hasMachine = m_hasMachine;
+    if (m_hasMachine) data.machine = m_machine;
 
     std::string error;
     if (!ProjectFile::Save(savePath, data, error))
@@ -3858,6 +4409,24 @@ void MainFrame::OnLoadProject(wxCommandEvent&)
             in.localOffset, in.localRotDeg, in.localScale);
     }
 
+    // ---- Restore the machine ------------------------------------------------
+    // The .mach file wins when it's there (it may have been edited since the
+    // save); otherwise the snapshot saved in the project stands in, and the
+    // display notes it isn't in the library. A project that names no machine
+    // (older files) leaves the loaded machine as it is.
+    if (data.hasMachine)
+    {
+        MachineConfiguration cfg = data.machine;
+        std::error_code ec;
+        if (!cfg.path.empty() && std::filesystem::exists(cfg.path, ec))
+        {
+            MachineConfiguration fresh;
+            std::string err;
+            if (ConfigurationFile::Load(cfg.path, fresh, err)) cfg = fresh;
+        }
+        LoadMachine(cfg, /*interactive=*/true);
+    }
+
     // A Dynamic fixture was built against the empty scene during fixture load
     // above; now that every object and insert is restored, re-fit it once to
     // the full scene (and rebuild its perimeter before the sprue/feature
@@ -3967,7 +4536,7 @@ void MainFrame::OnLoadProject(wxCommandEvent&)
     // RebuildEjectorSolids (called via RebuildAllFeatures below) which
     // reads them out of the now-populated UI fields.
     for (const auto& ej : data.ejectors)
-        m_canvas->RestoreEjector(ej.point);
+        m_canvas->RestoreEjector(ej.point, ej.siteAnchored, ej.baseY);
 
     // ---- Restore indexers ---------------------------------------------------
     // Radius / Extra Tolerance come from data.params and are applied by
@@ -4064,6 +4633,7 @@ void MainFrame::SetParameterFields(const ProjectParameters& p)
     }
     if (m_ventAutoEmbed) m_ventAutoEmbed->SetValue(p.ventAutoEmbed);
     if (m_gateAutoEmbed) m_gateAutoEmbed->SetValue(p.gateAutoEmbed);
+    if (m_ejectorAutoEmbed) m_ejectorAutoEmbed->SetValue(p.ejectorAutoEmbed);
     setField(m_subRunnerDiameter, p.subRunnerDiameter * conv);
     setField(m_ejectorDiameter, p.ejectorDiameter * conv);
     setField(m_ejectorLength, p.ejectorLength * conv);
@@ -4584,6 +5154,15 @@ void MainFrame::OnGenerateMould(wxCommandEvent&)
             // part midplane meshes (built in Preview at the target tri area).
             const std::vector<Flow::PartSurface> partSurfaces = m_canvas->BuildPartSurfaces();
             shot.partSurfaces = &partSurfaces;
+            // ...and the simulation copy: the same parts with every insert's
+            // true body cut out (the melt never fills an insert). The design
+            // checks keep the raw model surfaces above.
+            std::vector<Flow::PartSurface> simPartSurfaces;
+            {
+                wxBusyCursor busy;   // a Manifold cut per part an insert touches
+                simPartSurfaces = m_canvas->BuildSimPartSurfaces();
+            }
+            shot.simPartSurfaces = &simPartSurfaces;
             // Which mould kind produced this run — the preview locks cast
             // generation to procedural (Parametric / Dynamic) moulds.
             shot.mouldKind = m_fixtureDef.kind;
@@ -4866,6 +5445,14 @@ wxPanel* MainFrame::CreateVentsContent(wxWindow* parent)
     // whole cross-section is embedded, up to 10 mm. If it can't be embedded
     // within that, the vent is cut with the Overrun (start) above and flagged.
     m_ventAutoEmbed = MakeAutoEmbedCheck(m_ventDimsPanel, "vent");
+    // Vents are checked at both ends: the mouth into the part, and the end out
+    // of the mould (so a curved / angled outer wall can't block the exit).
+    m_ventAutoEmbed->SetToolTip("On Generate Mould, extend each vent back into the part "
+        "(up to 10 mm) until its whole cross-section is embedded, and past its end "
+        "(up to 10 mm) until its whole cross-section has left the mould, so a curved "
+        "or angled surface can't leave a wall of steel across either end.\n"
+        "If an end can't be cleared within 10 mm, it is cut with its normal overrun "
+        "and flagged in Preview.");
     dimsSizer->Add(m_ventAutoEmbed, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
 
     m_ventDimsPanel->SetSizer(dimsSizer);
@@ -4924,6 +5511,14 @@ wxPanel* MainFrame::CreateSpruesContent(wxWindow* parent)
     btnPlace->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
         wxFONTWEIGHT_SEMIBOLD, false, "Segoe UI"));
     sizer->Add(btnPlace, 0, wxEXPAND | wxLEFT | wxRIGHT, 12);
+    sizer->AddSpacer(6);
+
+    // Select Injection Point — a mode, so it's built like the other cards'
+    // Place buttons (same look; highlighted while the mode is active, driven
+    // by SetActiveTool). One pick, then back to Select.
+    auto* btnSelectIp = MakePlaceButton(panel, ID_SelectInjectionPoint, "Select Injection Point");
+    btnSelectIp->SetToolTip("Pick the injection point the sprue is fed from.");
+    sizer->Add(btnSelectIp, 0, wxEXPAND | wxLEFT | wxRIGHT, 12);
     sizer->AddSpacer(6);
 
     auto* actionGrid = new wxGridSizer(1, 3, 0, 4);
@@ -5686,6 +6281,16 @@ wxPanel* MainFrame::CreateEjectorsContent(wxWindow* parent)
     auto* dimsSizer = new wxBoxSizer(wxVERTICAL);
     addRow(dimsPanel, dimsSizer, "Diameter:", m_ejectorDiameter, "3.0", "mm");
     addRow(dimsPanel, dimsSizer, "Length:", m_ejectorLength, "25.0", "mm");
+    // Auto-embed for pins on the machine's pin locations (which rise from the
+    // ejector plane to the part, so Length doesn't apply to them).
+    m_ejectorAutoEmbed = MakeAutoEmbedCheck(dimsPanel, "ejector");
+    m_ejectorAutoEmbed->SetToolTip("For pins placed on the machine's pin locations: push "
+        "each pin up into the part (up to 10 mm) until its whole face is engaged, so a "
+        "curved or sloped underside can't leave part of the pin face against nothing.\n"
+        "If it can't be engaged within 10 mm, the pin stops where it meets the part and "
+        "is flagged in Preview. (Those pins run from the ejector plane up to the part, so "
+        "Length only applies to freely placed pins.)");
+    dimsSizer->Add(m_ejectorAutoEmbed, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
     dimsPanel->SetSizer(dimsSizer);
     settingsSizer->Add(dimsPanel, 0, wxEXPAND | wxBOTTOM, 10);
 

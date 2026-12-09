@@ -60,7 +60,7 @@ namespace
 
 CreateFixtureDialog::CreateFixtureDialog(wxWindow* parent)
     : wxDialog(parent, wxID_ANY, wxEmptyString,
-        wxDefaultPosition, wxSize(460, 410),
+        wxDefaultPosition, wxSize(460, 470),
         wxBORDER_NONE)
 {
     // Hairline sky-blue border, exactly as StartupDialog: the dialog's own
@@ -153,6 +153,24 @@ CreateFixtureDialog::CreateFixtureDialog(wxWindow* parent)
     m_nameCtrl->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
         wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
     formSizer->Add(m_nameCtrl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 18);
+
+    // ---- Manufacturer (optional) ----------------------------------------------
+    // Saved in the .fixture; Select Fixture lists fixtures that share the
+    // loaded machine's manufacturer right after its recommended ones.
+    auto* lblMaker = new wxStaticText(m_formPanel, wxID_ANY, "MANUFACTURER (OPTIONAL)");
+    lblMaker->SetForegroundColour(Style::TextSubtle);
+    lblMaker->SetFont(FieldLabelFont());
+    formSizer->AddSpacer(12);
+    formSizer->Add(lblMaker, 0, wxLEFT | wxRIGHT, 18);
+
+    m_makerCtrl = new wxTextCtrl(m_formPanel, wxID_ANY, wxEmptyString,
+        wxDefaultPosition, wxSize(-1, 28), wxBORDER_NONE);
+    m_makerCtrl->SetHint("e.g. Buster Beagle");
+    m_makerCtrl->SetBackgroundColour(Style::InputBg);
+    m_makerCtrl->SetForegroundColour(Style::TextPrimary);
+    m_makerCtrl->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
+        wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
+    formSizer->Add(m_makerCtrl, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 18);
     formSizer->AddSpacer(6);
 
     // ---- Section header ---------------------------------------------------
@@ -411,6 +429,8 @@ void CreateFixtureDialog::OnCreate(wxCommandEvent&)
     }
 
     m_fixtureName = name.ToStdString();
+    wxString maker = m_makerCtrl->GetValue();  maker.Trim(true).Trim(false);
+    m_manufacturer = std::string(maker.utf8_str());
     m_modelAPath = pathA.ToStdString();
     m_modelBPath = pathB.ToStdString();
 

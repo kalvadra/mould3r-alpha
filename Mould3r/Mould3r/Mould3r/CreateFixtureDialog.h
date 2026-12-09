@@ -41,6 +41,7 @@ public:
     explicit CreateFixtureDialog(wxWindow* parent);
 
     std::string GetFixtureName() const { return m_fixtureName; }
+    std::string GetManufacturer() const { return m_manufacturer; }   // UTF-8; may be empty
     std::string GetModelAPath()  const { return m_modelAPath; }
     std::string GetModelBPath()  const { return m_modelBPath; }
 
@@ -111,6 +112,7 @@ private:
     // it can be hidden in one call when loading starts.
     wxPanel* m_formPanel = nullptr;
     wxTextCtrl* m_nameCtrl = nullptr;
+    wxTextCtrl* m_makerCtrl = nullptr;   // optional manufacturer
     wxTextCtrl* m_pathACtrl = nullptr;
     wxTextCtrl* m_pathBCtrl = nullptr;
 
@@ -127,6 +129,7 @@ private:
     // Captured at OnCreate-time from the controls above so callers don't
     // have to reach back into the wxTextCtrls after EndModal.
     std::string m_fixtureName;
+    std::string m_manufacturer;
     std::string m_modelAPath;
     std::string m_modelBPath;
 

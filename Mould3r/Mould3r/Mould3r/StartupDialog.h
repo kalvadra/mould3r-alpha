@@ -1,21 +1,45 @@
 #pragma once
 #include <wx/wx.h>
 #include <wx/listctrl.h>
+#include <optional>
 #include "FixtureFile.h"
+#include "MachineDialogs.h"   // LibraryFilterPanel, LibraryFixture
 
 class StartupDialog : public wxDialog
 {
 public:
-    StartupDialog(wxWindow* parent);
+    // `machine`: the loaded machine, or null. With one, the default sort
+    // ("Recommended first") puts its recommended fixtures first, then fixtures
+    // from the same manufacturer, then the rest (the built-in boxes lead that
+    // last group), and a Machine column says which group each row is in.
+    // The sidebar on the left also sorts by Name or Manufacturer and filters
+    // by manufacturer.
+    explicit StartupDialog(wxWindow* parent, const MachineConfiguration* machine = nullptr);
     FixtureDefinition GetFixture() const { return m_fixture; }
 
     void PreSelectFixture(const std::string& path);
 
 private:
-    void ScanFixturesFolder();
+    void ScanFixturesFolder();   // reads the library, then Populate()
+    void Populate();             // list rows from m_library, the filter and the sort
+
+    // The sidebar's Sort by choices (Recommended only with a machine loaded).
+    enum class Order { Recommended, Name, Manufacturer };
+    Order GetOrder() const;
     void OnListSelect(wxListEvent& evt);
     void OnListDoubleClick(wxListEvent& evt);
     void OnNewFixture(wxCommandEvent&);
+
+    // "Edit Fixture...": reopen the selected library fixture in the Fixture
+    // Editor with all its settings (FixtureEditor::LoadFixtureForEditing).
+    // Only for a saved fixture — the built-in boxes are set in their own
+    // dialog — so the button reads disabled otherwise (UpdateEditButton).
+    void OnEditFixture(wxCommandEvent&);
+    void UpdateEditButton();
+
+    // After the editor saves (new or edited): rescan the library and select
+    // the saved file, so its preview — and what Select applies — is current.
+    void RescanAndSelect(const std::string& savedPath);
     void OnOK(wxCommandEvent&);
 
     // Shared confirm path for the Select button and list double-click. Rejects
@@ -36,10 +60,21 @@ private:
 
     void RefreshPreview();
 
+    // How a library fixture relates to the machine (see the constructor).
+    enum class Fit { Recommended, SameMaker, Other };
+    Fit FitOf(const FixtureDefinition& def) const;
+
     wxPanel* m_titleRow = nullptr;
     wxListCtrl* m_list = nullptr;
+    wxStaticText* m_lblMaker = nullptr;
     wxStaticText* m_lblModelA = nullptr;
     wxStaticText* m_lblModelB = nullptr;
+
+    std::optional<MachineConfiguration> m_machine;   // see the constructor
+
+    LibraryFilterPanel*         m_filter = nullptr;
+    std::vector<LibraryFixture> m_library;            // the fixture library, by name
+    bool                        m_haveFolder = true;  // fixtures folder exists
 
     // Fixtures folder is computed once at construction (sibling 'fixtures/'
     // directory next to the executable) and no longer surfaced in the UI.
@@ -56,5 +91,7 @@ private:
     wxPoint m_dragOffset;
     bool    m_dragging = false;
 
-    enum { ID_NewFixture = wxID_HIGHEST + 300, ID_Cancel };
+    class RoundedButton* m_btnEdit = nullptr;   // "Edit Fixture..."
+
+    enum { ID_NewFixture = wxID_HIGHEST + 300, ID_Cancel, ID_EditFixture };
 };

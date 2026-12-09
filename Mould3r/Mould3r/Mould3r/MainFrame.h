@@ -9,6 +9,8 @@
 #include "StartupDialog.h"
 #include <wx/textctrl.h>
 #include "FixtureFile.h"
+#include "MachineDialogs.h"      // MachineConfiguration / MachineLibraries — the loaded machine
+#include <optional>
 #include "AppConfig.h"
 #include "StartupDialog.h"
 #include "ProjectFile.h"
@@ -42,6 +44,7 @@ class TransformPanel;    // forward decl — Move / Rotate / Scale side panel.
 class PlacePanel;        // forward decl — Place tool card (ToolPanels.h).
 class PatternPanel;      // forward decl — Pattern tool card (ToolPanels.h).
 class SprueEditToolbar;  // forward decl — m_sprueEditToolbar overlay (Edit Sprue).
+class CogButton;         // forward decl — Injection Setup's settings cogs, defined in MainFrame.cpp
 class CanvasToast;       // forward decl — bottom-centre viewport hint pill,
 class UpdateBanner;      // forward decl — bottom-right update notification
                          // card (U4); defined in MainFrame.cpp.
@@ -58,11 +61,14 @@ enum class TransformMode { Select, Translate, Rotate, Scale, Pattern, PlaceVent,
 enum class PathEditTool { Move, AddNode, RemoveNode };
 
 // Sub-tool active while in EditSprue mode, driven by the floating
-// SprueEditToolbar. Move drags a radial sprue's endpoint on the parting
-// plane; SelectInjectionPoint re-picks which injection point the sprue feeds
-// from (the pre-edit-environment behaviour, now one tool among two). Lives
-// here next to PathEditTool for the same lightweight-header reason.
-enum class SprueEditTool { Move, SelectInjectionPoint };
+// SprueEditToolbar. Move drags a radial sprue's endpoint on the parting plane
+// (or a movable perimeter / top-plane injection point). Picking which injection
+// point the sprue feeds is NOT an edit sub-tool: it's its own mode
+// (TransformMode::SelectInjectionPoint), entered from the Sprues card's
+// "Select Injection Point" button. Kept as an enum so later sprue edit tools
+// slot in beside Move. Lives here next to PathEditTool for the same
+// lightweight-header reason.
+enum class SprueEditTool { Move };
 
 class MainFrame : public wxFrame
 {
@@ -151,10 +157,20 @@ public:
     // mouth is embedded; see GLCanvas::RunAutoEmbedAnalysis.
     bool IsVentAutoEmbed() const;
     bool IsGateAutoEmbed() const;
+    // Ejector card's Auto-embed: a pin placed on a machine pin location is
+    // pushed up into the part until its whole face is engaged (FitEjectorPin).
+    bool IsEjectorAutoEmbed() const;
     float GetSubRunnerDiameter() const;
 
     float GetEjectorDiameter() const;
     float GetEjectorLength() const;
+
+    // The loaded machine's parts (as read at the last load), or nullptr when
+    // there's no machine, the part is N/A, or its file is missing. GLCanvas
+    // reads the ejection system's pin locations for Place Ejector's sites.
+    const InjectionUnit*  GetMachineInjectionUnit() const;
+    const Clamp*          GetMachineClamp() const;
+    const EjectionSystem* GetMachineEjection() const;
 
     // Indexer dimension accessors (mm regardless of unit system, same
     // convention as the getters above). GetIndexerExtraTolerance may
@@ -250,6 +266,18 @@ private:
     void OnCreateFixture(wxCommandEvent&);
     void OnChangeFixture(wxCommandEvent&);
 
+    // Machine menu. Select opens MachineSelectDialog (the saved machines,
+    // Machines/Configurations/*.mach); Configure opens MachineConfigDialog on
+    // the loaded machine, or on a new one when none is loaded. Both end in
+    // LoadMachine.
+    void OnSelectMachine(wxCommandEvent&);
+    void OnConfigureMachine(wxCommandEvent&);
+
+    // Make `fixture` the scene's fixture: remember it, swap the fixture bodies,
+    // injection points and per-feature defaults, and reset the mould state.
+    // Shared by Fixture > Change Fixture... and the ribbon's Fixture dropdown.
+    void ApplyChosenFixture(const FixtureDefinition& fixture);
+
     // Re-open the procedural fixture's dimension/clearance dialog to edit it in
     // place. Only meaningful for Parametric / Dynamic fixtures; the menu item is
     // disabled (via OnUpdateEditFixture) for a library fixture.
@@ -338,6 +366,9 @@ private:
     void OnEditRunner(wxCommandEvent&);
     void OnEditGate(wxCommandEvent&);
     void OnEditSprue(wxCommandEvent&);
+    // Sprues card "Select Injection Point": toggle TransformMode::
+    // SelectInjectionPoint (one pick, then back to Select).
+    void OnSelectInjectionPoint(wxCommandEvent&);
     void OnEditEjector(wxCommandEvent&);
     void OnEditInsert(wxCommandEvent&);
     void OnEditIndexer(wxCommandEvent&);
@@ -511,6 +542,7 @@ private:
     wxChoice* m_ejectorTypeChoice = nullptr;
     wxTextCtrl* m_ejectorDiameter = nullptr;
     wxTextCtrl* m_ejectorLength = nullptr;
+    wxCheckBox* m_ejectorAutoEmbed = nullptr;   // "Auto-embed" (default on)
 
     // Insert field members. An insert has no authored dimensions — its
     // geometry is whatever was imported — so the Settings panel carries the
@@ -541,6 +573,80 @@ private:
 
     // Creates the top ribbon panel
     wxPanel* CreateRibbon(wxWindow* parent);
+
+    // ---- Injection Setup (ribbon centre section) ----------------------------
+    // Shown in Prepare and Preview, hidden in Casting. Two OUTPUT areas,
+    // "Machine" (the loaded machine's name; library formats in MachineFile.h)
+    // and "Fixture" (the loaded fixture's name), each with a cog opening its
+    // picker — the same Select Machine / Change Fixture as the menus.
+    wxPanel* BuildInjectionSetup(wxWindow* parent);
+
+    // ---- The loaded machine -------------------------------------------------
+    // Make `cfg` the loaded machine: resolve its parts from the libraries and
+    // show its name in Injection Setup > Machine; remembered for next launch.
+    // `interactive` warns (once, listing them) about part files that are
+    // missing; the silent form is for start-up and window re-activation.
+    void LoadMachine(const MachineConfiguration& cfg, bool interactive);
+
+    // Re-read the loaded machine's .mach and parts from disk (silent). Runs when
+    // the frame is re-activated, so edits made outside the app show up.
+    void RefreshMachine();
+
+    // The Machine area's label + tooltip from the loaded machine.
+    void UpdateMachineDisplay();
+
+    // (GetMachineInjectionUnit / Clamp / Ejection are public, next to the
+    // ejector getters, for GLCanvas.)
+
+    // The Fixture area's label + tooltip from the loaded fixture (m_fixtureDef).
+    // Called after every fixture change (LoadFixtureIntoScene, undo / redo),
+    // after a machine loads (the tooltip notes whether the machine recommends
+    // the fixture) and once at build.
+    void UpdateFixtureDisplay();
+
+    // ---- Recommended fixtures ------------------------------------------------
+    // The loaded machine for the fixture picker (its ordering), or nullptr.
+    const MachineConfiguration* LoadedMachine() const { return m_hasMachine ? &m_machine : nullptr; }
+
+    // Would loading `cfg` change the machine (another file, or the same file
+    // with a different recommended-fixture list)? Re-selecting the loaded
+    // machine as it is doesn't, so it doesn't prompt again.
+    bool IsMachineChange(const MachineConfiguration& cfg) const;
+
+    // After Select / Configure Machine changed the machine: if it recommends
+    // fixtures, the loaded fixture isn't one of them and at least one is in
+    // the library, offer to switch (RecommendedFixtureDialog). Switching goes
+    // through ApplyChosenFixture, as Change Fixture does; from Preview it
+    // returns to Prepare first. Not run for start-up, projects or refresh.
+    void OfferRecommendedFixture();
+
+    // Centre the Injection Setup section on the ribbon (not merely in the gap
+    // between the left and right groups), without letting it overlap either.
+    // Runs on every ribbon resize and after SetPerspective swaps buttons.
+    void LayoutRibbon();
+
+    wxPanel*     m_ribbon = nullptr;
+    wxSizerItem* m_ribbonCentreSpacer = nullptr;   // sized by LayoutRibbon
+    wxPanel*     m_injectionSetup = nullptr;
+    wxWindow*    m_ribbonLogo = nullptr;          // hidden by LayoutRibbon when the ribbon is too narrow
+    // Injection Setup's two read-only fields, each with a cog that opens its
+    // picker (Select Machine / Change Fixture).
+    wxPanel*      m_machineField = nullptr;
+    wxStaticText* m_machineLabel = nullptr;
+    CogButton*    m_machineCog = nullptr;
+    wxPanel*      m_fixtureField = nullptr;
+    wxStaticText* m_fixtureLabel = nullptr;
+    CogButton*    m_fixtureCog = nullptr;
+
+    // The loaded machine (m_hasMachine false = none). m_machine.path is its
+    // .mach file — empty or missing when it came from a project made
+    // elsewhere. The parts and the library scan are from the last load.
+    bool                          m_hasMachine = false;
+    MachineConfiguration          m_machine;
+    MachineLibraries              m_machineLibs;
+    std::optional<InjectionUnit>  m_machineUnit;
+    std::optional<Clamp>          m_machineClamp;
+    std::optional<EjectionSystem> m_machineEjection;
 
     GLCanvas* m_canvas = nullptr;
 
@@ -766,6 +872,8 @@ private:
         ID_CreateFixture,
         ID_ChangeFixture,
         ID_EditFixture,
+        ID_SelectMachine,      // Machine menu
+        ID_ConfigureMachine,
         ID_ClearVentPoints,
         ID_PlaceSprue,
         ID_ClearSprue,
@@ -790,6 +898,7 @@ private:
         ID_EditRunner,
         ID_EditGate,
         ID_EditSprue,
+        ID_SelectInjectionPoint,   // Sprues card: pick the sprue's injection point
         ID_EditEjector,
         ID_EditInsert,
         ID_EditIndexer,

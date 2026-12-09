@@ -606,7 +606,17 @@ public:
     // Same object filter and "Part N" numbering as BuildFeedNetwork's part
     // nodes; objectIndex is the join key. Taken at Generate Mould alongside the
     // network, so the midplane is built from the part itself, not the shot.
+    // Wound outward (a mirrored placement's winding is reversed back).
     std::vector<Flow::PartSurface> BuildPartSurfaces() const;
+
+    // The simulation copy of BuildPartSurfaces: the same parts, same order and
+    // labels, with every insert's true (UNSCALED) body cut out of each part it
+    // overlaps -- the plastic the melt actually fills, matching the insert void
+    // the shot already carries. Feeds the 2.5D midplanes and the 3D cavity
+    // mesh; the design checks keep the raw model surfaces. Mesh-level
+    // (Manifold) cut for BREP and mesh bodies alike. A cut that fails leaves
+    // that part uncut and records why in PartSurface::insertWarnings.
+    std::vector<Flow::PartSurface> BuildSimPartSurfaces() const;
 
     // ---- Design-check debug solid ------------------------------------------
     // Upload a free-standing solid (e.g. the interference region from the
@@ -795,8 +805,9 @@ public:
     // ---- Sprue editing (Edit Sprue environment) ---------------------------
     // Unlike the path-edit modes above, the sprue has no node model — its edit
     // environment offers a Move sub-tool (drag a RADIAL sprue's endpoint on the
-    // parting plane) and a Select Injection Point sub-tool (re-pick the feeding
-    // injection point). Driven by the floating SprueEditToolbar. Axial sprue
+    // parting plane). Re-picking the feeding injection point is its own mode,
+    // TransformMode::SelectInjectionPoint (the Sprues card's button), not an
+    // edit sub-tool. Driven by the floating SprueEditToolbar. Axial sprue
     // ENDPOINTS are NOT movable (moving one would compromise demolding); Move
     // is gated on CanMoveSprue(): a radial sprue, or a top-plane injection
     // point the fixture lets move over its top.
@@ -807,9 +818,9 @@ public:
         return m_hasActiveInjectionPoint &&
             m_activeInjectionPoint.type == InjectionType::Radial;
     }
-    // The Select Injection Point sub-tool is worth offering only when the
-    // fixture actually gives a choice (>1 point); with a single point there is
-    // nothing to switch to.
+    // Select Injection Point is worth entering only when the fixture actually
+    // gives a choice (>1 point, or perimeter / top-plane injection); with a
+    // single fixed point there is nothing to switch to.
     bool HasInjectionChoices() const { return m_injectionPoints.size() > 1; }
 
     // "Fixture Perimeter" injection (see FixtureDefinition::allowPerimeterInjection):
@@ -896,6 +907,10 @@ public:
     // Ejector placement
     const std::vector<EjectorFeature>& GetEjectors() const { return m_ejectors; }
     void ClearEjectors();
+
+    // The machine changed: Place / Edit Ejector re-read its ejector sites
+    // (pin locations on the ejector plane) at the next paint.
+    void InvalidateEjectorSites() { m_ejectorSitesDirty = true; Refresh(false); }
     // Rebuild every ejector's preview cylinder. Called after place / clear /
     // any operation that changes the ejector list. Reads diameter and
     // length from the MainFrame UI at call time, same convention as
@@ -1040,7 +1055,8 @@ public:
     // here — the caller is expected to invoke RebuildAllFeatures() once at
     // the end of the load to materialise GPU resources for every restored
     // feature in one pass.
-    void RestoreEjector(const glm::vec3& point);
+    // `siteAnchored` / `baseY`: a machine-site pin (see EjectorFeature).
+    void RestoreEjector(const glm::vec3& point, bool siteAnchored = false, float baseY = 0.0f);
 
     // Restore an indexer during project load. Same batching convention as
     // RestoreEjector — no rebuild here, RebuildAllFeatures() at the end.
@@ -1117,7 +1133,50 @@ private:
     // embedExtension = 0 — so they cut with their plain overrun — and are
     // recorded in m_lastEmbedFlags + m_lastEmbedFlagMeshes for the warning and
     // the Preview markers.
+    //
+    // Two more checks ride along (Nov 2026):
+    //   * VENT EXIT (vent Auto-embed): the vent's END cross-section must leave
+    //     the mould blank (both fixture halves), so the channel opens fully to
+    //     the outside on a curved / angled outer wall. Stored in
+    //     VentInstance::exitExtension; cut sites use max(overrunEnd, it).
+    //   * MACHINE-SITE EJECTORS (ejector Auto-embed): RefitSiteEjectors with
+    //     flags on, so an ejector whose face can't be fully engaged is listed
+    //     and marked like a vent / gate.
     void RunAutoEmbedAnalysis();
+
+    // ---- Machine-site ejector pins --------------------------------------------
+    // How a pin rising vertically from the ejector plane at (x, z) fits:
+    // contactY = the first part surface it meets at or below the parting
+    // plane, else 0 (the parting plane); embed = the Auto-embed extension
+    // past contactY that lands its whole face inside the part (0 when off,
+    // not on a part, or unresolved — see `resolved`).
+    struct EjectorPinFit
+    {
+        float contactY    = 0.0f;
+        bool  onPart      = false;
+        float embed       = 0.0f;
+        bool  resolved    = true;    // false: on a part, embed on, couldn't seat
+        int   samples     = 0;       // for the flag text when unresolved
+        int   unreachable = 0;
+        bool  noPart      = false;
+    };
+    EjectorPinFit FitEjectorPin(float x, float z, float baseY, float radius, bool autoEmbed);
+
+    // Re-fit every siteAnchored ejector's contact (point.y) and
+    // embedExtension from the current parts and card (diameter, Auto-embed).
+    // With `recordFlags`, unresolved ones go into m_lastEmbedFlags /
+    // m_lastEmbedFlagMeshes (Generate Mould only).
+    void RefitSiteEjectors(bool recordFlags);
+
+    // A pin's cylinder: top centre and length straight down from it. A site
+    // pin runs from its ejector plane to point.y + embedExtension; a free one
+    // is `cardLength` down from point. False for a degenerate pin.
+    static bool EjectorPinSpan(const EjectorFeature& ef, float cardLength,
+                               glm::vec3& top, float& length);
+
+    // The loaded machine's ejector-plane height: -plane_offset, or -card
+    // Length when the ejection system leaves the offset unset.
+    float EjectorPlaneY() const;
 
     // Multi-line summary of m_lastEmbedFlags for the Generate warning; empty
     // when nothing was flagged.
@@ -1152,6 +1211,14 @@ private:
     // false (leaving `out` untouched) on a missing BREP or degenerate scale.
     bool BuildInsertCutSolid(const InsertFeature& in, float scalePct,
         TopoDS_Shape& out) const;
+
+    // The same insert body as a world-space mesh, for mesh-level (Manifold)
+    // booleans: a BREP insert goes through BuildInsertCutSolid + tessellation,
+    // a mesh insert scales its local verts about the origin and is placed by
+    // worldMatrix. Returns false (out cleared) when the insert has no usable
+    // body or the scale degenerates.
+    bool BuildInsertBodyMesh(const InsertFeature& in, float scalePct,
+        MeshBoolean::Mesh& out) const;
 
     // Post-cut orphaned-volume resolution, run by GenerateMould between the
     // cut phase and the tessellation phase (see the .cpp for the full
@@ -1282,6 +1349,43 @@ private:
     // eject from), matching RayCastEjectorSnap's silent-miss behaviour.
     bool RayCastEjectorGridSnap(int mouseX, int mouseY, glm::vec3& outPos);
 
+    // Where an ejector pin rising vertically at (x, z) would meet the shot:
+    // a runner / sub-runner it falls on (Y from the path), else the part's
+    // underside (probing up from below). False when nothing is above (x, z).
+    // The Y half of RayCastEjectorGridSnap, shared with the machine sites.
+    bool EjectorTipAt(float x, float z, glm::vec3& outTip);
+
+    // ---- Machine ejector sites ----------------------------------------------
+    // When the loaded machine's ejection system lists discrete pin locations,
+    // Place / Edit Ejector show them as dots on its ejector plane and snap to
+    // them instead of the free snap (RayCastEjectorSnap / Ctrl grid snap).
+    // Every dot can take a pin (except one already holding one). A site's
+    // base is (x, EjectorPlaneY(), z); the pin rises from it until it meets a
+    // part or the parting plane (FitEjectorPin), then Auto-embed seats it.
+    struct EjectorSite
+    {
+        glm::vec3 base{ 0.0f };     // on the ejector plane: where the dot is drawn
+        glm::vec3 contact{ 0.0f };  // where the pin stops: the EjectorFeature point
+        glm::vec3 top{ 0.0f };      // contact + Auto-embed: the pin's actual top
+        bool      onPart = false;   // stops on a part (else on the parting plane)
+    };
+
+    // Recompute m_ejectorSites from MainFrame::GetMachineEjection() if marked
+    // dirty (mode entry, scene mutation, machine change).
+    void UpdateEjectorSites();
+
+    // Is a pin already on site `s` (an ejector at its XZ), not counting
+    // ejector `ignore` (the one being dragged; -1 = none)?
+    bool EjectorSiteOccupied(const EjectorSite& s, int ignore) const;
+
+    // The free site whose dot is nearest the cursor on screen (no radius
+    // limit: the placement always snaps to a site). False when there is none.
+    bool PickEjectorSite(int mouseX, int mouseY, int ignore, int& outSite);
+
+    // Dots for every site (on top of the scene), the hovered one highlighted
+    // with a guide line up to its tip. Paint pass, Place / Edit Ejector only.
+    void DrawEjectorSites(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos);
+
     // Sticky placement helpers — re-derive a parented vent's / gate's
     // world-space data from its parent object's current transform plus the
     // stored local-space placement, then rebuild GPU geometry. No-op when
@@ -1354,8 +1458,8 @@ private:
 
     // Hit-test the injection-point markers against the mouse ray; on a hit,
     // activate that point and (re)place the sprue. Returns true iff a point was
-    // picked. Shared by SelectInjectionPoint mode and the EditSprue > Select
-    // Injection Point sub-tool; the caller owns any mode transition.
+    // picked. Used by SelectInjectionPoint mode; the caller owns any mode
+    // transition.
     bool PickActivateInjectionPoint(int mouseX, int mouseY);
 
     // Map a world-space point into fixture-local space (injection-point coords).
@@ -1825,6 +1929,8 @@ private:
     struct EmbedFlag
     {
         bool      isGate = false;
+        bool      isEjector = false;   // index into m_ejectors (isGate false)
+        bool      ventExit = false;    // a vent's END couldn't clear the mould
         int       index = -1;          // into m_vents / m_gates
         int       samples = 0;         // cross-section sample lines
         int       unreachable = 0;     // lines that never met a part in range
@@ -1892,6 +1998,14 @@ private:
     glm::vec3 m_ejectorGhostPos{ 0.0f };
     bool      m_ejectorGhostActive = false;
     wxPoint   m_ejectorGhostMousePos;
+
+    // Machine ejector sites (see EjectorSite). m_ejectorGhostSite is the site
+    // the ghost snapped to (-1 = free snap / none); the VAO holds the guide line.
+    std::vector<EjectorSite> m_ejectorSites;
+    bool      m_ejectorSitesDirty = true;
+    int       m_ejectorGhostSite = -1;
+    GLuint    m_ejectorSiteLineVAO = 0;
+    GLuint    m_ejectorSiteLineVBO = 0;
 
     // Fallback test geometry (pyramid)
     unsigned int m_vao = 0;
@@ -2011,6 +2125,7 @@ private:
     SprueEditTool m_sprueEditTool = SprueEditTool::Move;  // active EditSprue sub-tool
     bool          m_sprueEndpointGrabbed = false;         // radial endpoint held (Move drag)
     bool          m_sprueInjectionGrabbed = false;        // perimeter injection point held (Move drag)
+    bool          m_injectionPickDone = false;            // SelectInjectionPoint: picked on this press; exit on release
     bool          m_allowPerimeterInjection = false;      // fixture permits perimeter injection
     TopInjection  m_topInjection = TopInjection::Off;      // fixture's top-plane injection option
     // Height of the fixture's top plane (highest world y of the fixture halves),
@@ -2164,6 +2279,7 @@ private:
         // Done before the external callback so observers see the up-to-date
         // fixture geometry.
         RebuildDynamicFixture();
+        m_ejectorSitesDirty = true;   // a site's tip follows the parts / channels
         if (m_onSceneMutated) m_onSceneMutated();
     }
 

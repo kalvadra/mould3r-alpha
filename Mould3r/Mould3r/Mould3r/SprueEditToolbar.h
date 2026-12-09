@@ -13,15 +13,17 @@
 // TransformModes are mutually exclusive), so they can share the canvas's
 // top-centre slot.
 //
-// It carries exactly two cells for now:
-//   [ Move ]  [ Select Injection Point ]
+// It carries one cell for now:
+//   [ Move ]
 //
-//   Move    - drag the endpoint of a RADIAL sprue on the parting plane. Enabled
-//             only when a radial sprue exists; disabled (greyed) for an axial
-//             sprue, since moving an axial endpoint would compromise demolding.
-//   Select  - re-pick which injection point the sprue feeds from (the behaviour
-//   Inj.Pt.   that used to be the whole "Edit Sprue" action). Enabled when the
-//             fixture offers a choice of injection points.
+//   Move    - drag the endpoint of a RADIAL sprue on the parting plane (or a
+//             movable perimeter / top-plane injection point). Disabled (greyed)
+//             for a fixed axial sprue, since moving an axial endpoint would
+//             compromise demolding.
+//
+// Choosing the injection point is not part of this environment: it's the
+// Sprues card's "Select Injection Point" button (TransformMode::
+// SelectInjectionPoint).
 //
 // Like VentEditToolbar it is dumb about state: the owner (MainFrame) pushes
 // display state in via Configure() and receives intent out through m_onTool.
@@ -33,19 +35,18 @@ public:
     explicit SprueEditToolbar(wxWindow* parent);
 
     // Push display state from the owner.
-    //   hasRadialSprue - a placed sprue whose injection point is radial (gates
-    //                    the Move cell).
-    //   canSelectIp    - the fixture offers injection points to pick from
-    //                    (gates the Select Injection Point cell).
-    //   tool           - the active sub-tool (drives the pressed/active look).
+    //   canMove   - the placed sprue has a movable handle (gates the Move cell).
+    //   hasSprue  - a sprue is placed (header status).
+    //   radial    - its injection point is radial (header status).
+    //   tool      - the active sub-tool (drives the pressed/active look).
     // Triggers a repaint.
-    void Configure(bool hasRadialSprue, bool canSelectIp, SprueEditTool tool);
+    void Configure(bool canMove, bool hasSprue, bool radial, SprueEditTool tool);
 
     // Intent callback (set by the owner): fired when a usable cell is clicked.
     void SetOnTool(std::function<void(SprueEditTool)> cb) { m_onTool = std::move(cb); }
 
 private:
-    enum Cell { CELL_NONE, CELL_MOVE, CELL_SELECT_IP };
+    enum Cell { CELL_NONE, CELL_MOVE };
 
     void OnPaint(wxPaintEvent&);
     void OnLeftDown(wxMouseEvent&);
@@ -59,12 +60,13 @@ private:
     bool CellEnabled(Cell c) const;
 
     // Geometry (recomputed in LayoutCells)
-    wxRect m_rMove, m_rSelectIp;
+    wxRect m_rMove;
 
     // Display state
-    bool          m_hasRadialSprue = false;
-    bool          m_canSelectIp    = false;
-    SprueEditTool m_tool           = SprueEditTool::Move;
+    bool          m_canMove  = false;
+    bool          m_hasSprue = false;
+    bool          m_radial   = false;
+    SprueEditTool m_tool     = SprueEditTool::Move;
 
     Cell m_hover = CELL_NONE;
 
