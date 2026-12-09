@@ -242,6 +242,7 @@
     <ClCompile Include="TransformPanel.cpp" />
     <ClCompile Include="SprueEditToolbar.cpp" />
     <ClCompile Include="MachineFile.cpp" />
+    <ClCompile Include="MachineDialogs.cpp" />
     <ClCompile Include="PerspectiveButton.cpp" />
     <ClCompile Include="VentEditToolbar.cpp" />
     <ClCompile Include="ScaleDialog.cpp" />
@@ -319,6 +320,7 @@
     <ClInclude Include="TransformSession.h" />
     <ClInclude Include="SprueEditToolbar.h" />
     <ClInclude Include="MachineFile.h" />
+    <ClInclude Include="MachineDialogs.h" />
     <ClInclude Include="PerspectiveButton.h" />
     <ClInclude Include="VentEditToolbar.h" />
     <ClInclude Include="ScaleDialog.h" />

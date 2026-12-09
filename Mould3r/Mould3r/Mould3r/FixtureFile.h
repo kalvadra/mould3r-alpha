@@ -271,6 +271,11 @@ struct FixtureDefinition
     std::string modelBPath;
     std::string fixturePath;  // directory anchor for relative path resolution
 
+    // Maker of the fixture (optional; `manufacturer =` in [fixture], UTF-8).
+    // The fixture picker lists fixtures that share the loaded machine's
+    // manufacturer right after the machine's recommended fixtures.
+    std::string manufacturer;
+
     // Which kind of fixture this is. Library (the default) uses the modelA /
     // modelB paths above; Parametric / Dynamic ignore them and generate box
     // geometry from the params below via GLCanvas::CreateProceduralFixture.

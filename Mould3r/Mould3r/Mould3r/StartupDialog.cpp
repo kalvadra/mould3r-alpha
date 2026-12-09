@@ -9,6 +9,8 @@
 #include "ProceduralFixtureDialog.h"  // dimension/clearance prompt for procedural rows
 #include "RoundedButton.h"     // rounded button for the dialog's action buttons
 #include "WindowEffects.h"     // DWM corner rounding for the frameless dialog
+#include "MachineDialogs.h"    // ScanFixtureLibrary
+#include <wx/progdlg.h>        // Edit Fixture: loading progress
 
 namespace fs = std::filesystem;
 
@@ -61,11 +63,13 @@ namespace
     }
 }
 
-StartupDialog::StartupDialog(wxWindow* parent)
+StartupDialog::StartupDialog(wxWindow* parent, const MachineConfiguration* machine)
     : wxDialog(parent, wxID_ANY, wxEmptyString,
-        wxDefaultPosition, wxSize(560, 520),
+        wxDefaultPosition, wxSize(machine ? 860 : 800, 560),
         wxBORDER_NONE)
 {
+    if (machine) m_machine = *machine;
+
     // Hairline border around the dialog. The dialog's own background acts
     // as the border colour, and the contentPanel below sits inside with a
     // 1-px inset on all four sides — the inset is what makes the border
@@ -166,7 +170,22 @@ StartupDialog::StartupDialog(wxWindow* parent)
     subtitle->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
         wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
 
-    main->Add(subtitle, 0, wxLEFT | wxTOP | wxBOTTOM, 18);
+    main->Add(subtitle, 0, wxLEFT | wxTOP, 18);
+
+    // With a machine loaded, name it: the Machine column and the
+    // "Recommended first" sort are relative to it.
+    if (m_machine)
+    {
+        auto* order = new wxStaticText(contentPanel, wxID_ANY,
+            "Loaded machine: " + wxString::FromUTF8(m_machine->name.c_str()));
+        order->SetForegroundColour(Style::Accent);
+        order->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
+            wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
+        order->Wrap(GetSize().GetWidth() - 40);   // a long machine name wraps, not clips
+        main->AddSpacer(6);
+        main->Add(order, 0, wxLEFT | wxRIGHT, 18);
+    }
+    main->AddSpacer(18);
 
     // ---- Fixture list -----------------------------------------------------
     // Plain wxListCtrl, mirroring the original setup — the wxDataViewCtrl
@@ -181,14 +200,31 @@ StartupDialog::StartupDialog(wxWindow* parent)
     m_list->SetFont(wxFont(Style::Ui(9), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
         wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
 
-    // Original column widths (240/130/130). The "Mould Half A/B" labels
-    // are kept (rather than reverting to "Model A/B") so the table stays
-    // consistent with the renamed preview labels below.
-    m_list->InsertColumn(0, "Fixture", wxLIST_FORMAT_LEFT, 240);
-    m_list->InsertColumn(1, "Mould Half A", wxLIST_FORMAT_LEFT, 130);
-    m_list->InsertColumn(2, "Mould Half B", wxLIST_FORMAT_LEFT, 130);
+    // Columns: Fixture, Manufacturer, then (with a machine loaded) Machine —
+    // Recommended / Same maker — then the two halves. The "Mould Half A/B"
+    // labels match the preview labels below.
+    m_list->InsertColumn(0, "Fixture", wxLIST_FORMAT_LEFT, m_machine ? 180 : 190);
+    m_list->InsertColumn(1, "Manufacturer", wxLIST_FORMAT_LEFT, m_machine ? 115 : 120);
+    int col = 2;
+    if (m_machine)
+        m_list->InsertColumn(col++, "Machine", wxLIST_FORMAT_LEFT, 95);
+    m_list->InsertColumn(col++, "Mould Half A", wxLIST_FORMAT_LEFT, m_machine ? 110 : 120);
+    m_list->InsertColumn(col, "Mould Half B", wxLIST_FORMAT_LEFT, m_machine ? 110 : 120);
 
-    main->Add(m_list, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
+    // Filter / sort sidebar on the left of the list. Its Sort by choices
+    // follow the Order enum (Recommended only when there's a machine).
+    {
+        wxArrayString sorts;
+        if (m_machine) sorts.Add("Recommended first");
+        sorts.Add("Name");
+        sorts.Add("Manufacturer");
+        m_filter = new LibraryFilterPanel(contentPanel, sorts);
+        m_filter->OnChanged([this] { Populate(); });
+    }
+    auto* listRow = new wxBoxSizer(wxHORIZONTAL);
+    listRow->Add(m_filter, 0, wxEXPAND | wxRIGHT, 10);
+    listRow->Add(m_list, 1, wxEXPAND);
+    main->Add(listRow, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
 
     // ---- Preview card -----------------------------------------------------
     auto* previewPanel = new wxPanel(contentPanel, wxID_ANY);
@@ -202,6 +238,9 @@ StartupDialog::StartupDialog(wxWindow* parent)
         wxFONTWEIGHT_BOLD, false, "Segoe UI"));
     previewInner->Add(previewHeader, 0, wxLEFT | wxTOP, 10);
 
+    m_lblMaker = new wxStaticText(previewPanel, wxID_ANY, "Manufacturer: —",
+        wxDefaultPosition, wxDefaultSize,
+        wxST_ELLIPSIZE_END);
     m_lblModelA = new wxStaticText(previewPanel, wxID_ANY, "Mould Half A: —",
         wxDefaultPosition, wxDefaultSize,
         wxST_ELLIPSIZE_END);
@@ -209,7 +248,7 @@ StartupDialog::StartupDialog(wxWindow* parent)
         wxDefaultPosition, wxDefaultSize,
         wxST_ELLIPSIZE_END);
 
-    for (auto* lbl : { m_lblModelA, m_lblModelB })
+    for (auto* lbl : { m_lblMaker, m_lblModelA, m_lblModelB })
     {
         lbl->SetForegroundColour(Style::TextPrimary);
         lbl->SetFont(wxFont(Style::Ui(8), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
@@ -229,6 +268,12 @@ StartupDialog::StartupDialog(wxWindow* parent)
     StylePrimaryButton(btnNew);
 
     btnSizer->Add(btnNew, 0);
+
+    // Reopen the selected fixture in the editor (library fixtures only).
+    m_btnEdit = new RoundedButton(contentPanel, ID_EditFixture, "Edit Fixture...",
+        wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
+    StylePrimaryButton(m_btnEdit);
+    btnSizer->Add(m_btnEdit, 0, wxLEFT, 8);
     btnSizer->AddStretchSpacer();
 
     auto* btnCancel = new RoundedButton(contentPanel, ID_Cancel, "Cancel",
@@ -248,6 +293,8 @@ StartupDialog::StartupDialog(wxWindow* parent)
     CentreOnScreen();
 
     Bind(wxEVT_BUTTON, &StartupDialog::OnNewFixture, this, ID_NewFixture);
+    Bind(wxEVT_BUTTON, &StartupDialog::OnEditFixture, this, ID_EditFixture);
+    UpdateEditButton();
     Bind(wxEVT_BUTTON, &StartupDialog::OnOK, this, wxID_OK);
     // Cancel uses a private ID (rather than wxID_CANCEL) so that the
     // wxButton stock-handling on Windows doesn't merge its visual styling
@@ -323,60 +370,136 @@ void StartupDialog::OnTitleCaptureLost(wxMouseCaptureLostEvent&)
 // ---------------------------------------------------------------------------
 void StartupDialog::ScanFixturesFolder()
 {
-    m_list->DeleteAllItems();
-    m_fixturePaths.clear();
     m_fixture = FixtureDefinition{};
     RefreshPreview();
 
-    // Two synthetic rows at the top: the procedural fixtures. They're always
-    // available (independent of the fixtures folder) and carry a sentinel in
-    // m_fixturePaths instead of a file path — the selection handlers branch on
-    // it. Inserting them first means the scanned file rows below naturally
-    // continue from index 2 via the existing m_fixturePaths.size() pattern.
-    auto addProceduralRow = [&](const char* sentinel, const wxString& name,
-        const wxString& halfLabel)
+    std::error_code ec;
+    m_haveFolder = fs::is_directory(m_fixturesFolder, ec);
+    m_library = m_haveFolder ? ScanFixtureLibrary() : std::vector<LibraryFixture>{};
+
+    std::vector<std::string> makers;
+    for (const LibraryFixture& f : m_library) makers.push_back(f.def.manufacturer);
+    m_filter->SetManufacturers(makers);
+    Populate();
+
+    // Empty states go in the preview labels (there's no folder-status row).
+    if (!m_haveFolder)
+        m_lblModelA->SetLabel("Mould Half A: (fixtures folder not found)");
+    else if (m_library.empty())
+        m_lblModelA->SetLabel("Mould Half A: (no fixtures found)");
+}
+
+StartupDialog::Order StartupDialog::GetOrder() const
+{
+    const int i = m_filter->GetSort() + (m_machine ? 0 : 1);   // no Recommended choice without a machine
+    return i == 0 ? Order::Recommended : i == 1 ? Order::Name : Order::Manufacturer;
+}
+
+void StartupDialog::Populate()
+{
+    // The row to keep selected, if it's still listed afterwards.
+    std::string keep;
+    if (m_fixture.kind == FixtureKind::Parametric)      keep = kParametricRow;
+    else if (m_fixture.kind == FixtureKind::Dynamic)    keep = kDynamicRow;
+    else if (m_fixture.IsValid())                       keep = m_fixture.fixturePath;
+
+    m_list->DeleteAllItems();
+    m_fixturePaths.clear();
+
+    // Row order by the sidebar's Sort by (library rows sorted by name within
+    // each group):
+    //   Recommended first  the loaded machine's recommended fixtures (bold),
+    //                      fixtures from its manufacturer, then the two
+    //                      built-in boxes, then every other fixture;
+    //   Name               the boxes, then every fixture;
+    //   Manufacturer       the boxes, then every fixture grouped by maker
+    //                      (no maker last).
+    // A manufacturer filter lists only those makers' fixtures, and drops the
+    // boxes (they have no maker). The boxes are synthetic rows (no file):
+    // m_fixturePaths holds a sentinel for them, which the selection handlers
+    // branch on.
+    const int halfCol = m_machine ? 3 : 2;   // after Manufacturer (and Machine)
+    auto addRow = [&](const std::string& key, const wxString& name, const wxString& maker,
+                      const wxString& fit, const wxString& halfA, const wxString& halfB, bool bold) -> long
     {
         const long idx = m_list->InsertItem((long)m_fixturePaths.size(), name);
-        m_list->SetItem(idx, 1, halfLabel);
-        m_list->SetItem(idx, 2, halfLabel);
-        m_fixturePaths.push_back(sentinel);
+        m_list->SetItem(idx, 1, maker);
+        if (m_machine) m_list->SetItem(idx, 2, fit);
+        m_list->SetItem(idx, halfCol, halfA);
+        m_list->SetItem(idx, halfCol + 1, halfB);
+        if (bold)
+        {
+            wxFont f = m_list->GetFont();
+            f.SetWeight(wxFONTWEIGHT_SEMIBOLD);
+            m_list->SetItemFont(idx, f);
+        }
+        m_fixturePaths.push_back(key);
+        return idx;
     };
-    addProceduralRow(kParametricRow, "Parametric Box", "(fixed size)");
-    addProceduralRow(kDynamicRow, "Dynamic Box", "(auto-fit)");
 
-    if (!fs::exists(m_fixturesFolder) || !fs::is_directory(m_fixturesFolder))
+    const wxString dash = wxString::FromUTF8("\xE2\x80\x94");
+    auto addFixture = [&](const LibraryFixture& f)
     {
-        // Folder missing — surface the empty-state via the preview labels
-        // since the prototype no longer carries an inline folder-status row.
-        m_lblModelA->SetLabel("Mould Half A: (fixtures folder not found)");
+        const Fit fit = FitOf(f.def);
+        addRow(f.path, AppPaths::ToWx(fs::path(f.path).stem()),
+               f.def.manufacturer.empty() ? dash : wxString::FromUTF8(f.def.manufacturer.c_str()),
+               fit == Fit::Recommended ? "Recommended" : fit == Fit::SameMaker ? "Same maker" : "",
+               AppPaths::ToWx(fs::path(f.def.modelAPath).stem()),
+               AppPaths::ToWx(fs::path(f.def.modelBPath).stem()),
+               fit == Fit::Recommended);
+    };
+    auto addBoxes = [&]
+    {
+        if (m_filter->IsFiltering()) return;
+        addRow(kParametricRow, "Parametric Box", "Built in", "", "(fixed size)", "(fixed size)", false);
+        addRow(kDynamicRow, "Dynamic Box", "Built in", "", "(auto-fit)", "(auto-fit)", false);
+    };
+
+    std::vector<const LibraryFixture*> shown;   // through the filter, by name
+    for (const LibraryFixture& f : m_library)
+        if (m_filter->Accepts(f.def.manufacturer)) shown.push_back(&f);
+
+    const Order order = GetOrder();
+    if (order == Order::Recommended)
+    {
+        for (Fit group : { Fit::Recommended, Fit::SameMaker })
+            for (const LibraryFixture* f : shown)
+                if (FitOf(f->def) == group) addFixture(*f);
+        addBoxes();
+        for (const LibraryFixture* f : shown)
+            if (FitOf(f->def) == Fit::Other) addFixture(*f);
+    }
+    else
+    {
+        if (order == Order::Manufacturer)
+            std::stable_sort(shown.begin(), shown.end(), [](const LibraryFixture* a, const LibraryFixture* b)
+                { return ManufacturerLess(a->def.manufacturer, b->def.manufacturer); });
+        addBoxes();
+        for (const LibraryFixture* f : shown) addFixture(*f);
+    }
+
+    // Keep the selection while it's still listed; filtered out, it goes.
+    if (keep.empty()) return;
+    for (long i = 0; i < (long)m_fixturePaths.size(); ++i)
+    {
+        if (m_fixturePaths[(size_t)i] != keep) continue;
+        m_list->SetItemState(i, wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED,
+                             wxLIST_STATE_SELECTED | wxLIST_STATE_FOCUSED);
+        m_list->EnsureVisible(i);
         return;
     }
+    m_fixture = FixtureDefinition{};
+    RefreshPreview();
+}
 
-    for (const auto& entry : fs::recursive_directory_iterator(m_fixturesFolder))
-    {
-        if (!entry.is_regular_file()) continue;
-        if (entry.path().extension() != ".fixture") continue;
-
-        const std::string path = entry.path().string();
-
-        FixtureDefinition def;
-        std::string error;
-        if (!FixtureFile::Load(path, def, error)) continue;
-
-        const std::string nameA = fs::path(def.modelAPath).stem().string();
-        const std::string nameB = fs::path(def.modelBPath).stem().string();
-        const std::string fixtureName = entry.path().stem().string();
-
-        const long idx = m_list->InsertItem(
-            (long)m_fixturePaths.size(), fixtureName);
-        m_list->SetItem(idx, 1, nameA);
-        m_list->SetItem(idx, 2, nameB);
-
-        m_fixturePaths.push_back(path);
-    }
-
-    if (m_fixturePaths.empty())
-        m_lblModelA->SetLabel("Mould Half A: (no fixtures found)");
+StartupDialog::Fit StartupDialog::FitOf(const FixtureDefinition& def) const
+{
+    if (!m_machine || def.kind != FixtureKind::Library) return Fit::Other;
+    if (ConfigurationFile::RecommendedFixtureIndex(*m_machine, m_fixturesFolder, def.fixturePath) >= 0)
+        return Fit::Recommended;
+    if (SameManufacturer(def.manufacturer, m_machine->manufacturer))
+        return Fit::SameMaker;
+    return Fit::Other;
 }
 
 void StartupDialog::OnListSelect(wxListEvent& evt)
@@ -452,7 +575,71 @@ void StartupDialog::OnNewFixture(wxCommandEvent&)
         return;
     }
 
+    editor->SetManufacturer(createDlg.GetManufacturer());
+    editor->SetOnSaved([this](const std::string& path) { RescanAndSelect(path); });
     editor->Show();
+}
+
+void StartupDialog::UpdateEditButton()
+{
+    if (!m_btnEdit) return;
+    const bool editable = m_fixture.kind == FixtureKind::Library && m_fixture.IsValid() &&
+                          !m_fixture.fixturePath.empty();
+    // Visually disabled (not Disable()) so the tooltip still explains why.
+    m_btnEdit->SetVisuallyDisabled(!editable);
+    m_btnEdit->SetToolTip(editable
+        ? wxString("Open this fixture in the Fixture Editor to keep working on it")
+        : wxString("Select a saved fixture to edit (the built-in boxes are set up "
+                   "when you select them)"));
+}
+
+void StartupDialog::OnEditFixture(wxCommandEvent&)
+{
+    if (!(m_fixture.kind == FixtureKind::Library && m_fixture.IsValid() &&
+          !m_fixture.fixturePath.empty()))
+        return;   // button reads disabled; nothing to edit
+
+    // Re-read the file so the editor gets what's on disk now.
+    FixtureDefinition def;
+    std::string error;
+    if (!FixtureFile::Load(m_fixture.fixturePath, def, error))
+    {
+        wxMessageBox(error, "Edit Fixture", wxOK | wxICON_ERROR, this);
+        return;
+    }
+
+    // Same shape as New Fixture: build the editor hidden, load it (the STEP
+    // halves are the slow part — progress shown), then Show it.
+    FixtureEditor* editor = new FixtureEditor(this);
+    {
+        wxProgressDialog prog("Edit Fixture", "Loading fixture...", 100, this,
+                              wxPD_APP_MODAL | wxPD_AUTO_HIDE | wxPD_SMOOTH);
+        editor->LoadFixtureForEditing(def, [&prog](int pct, const std::string& status)
+        {
+            prog.Update(std::clamp(pct, 0, 100), wxString(status));
+        });
+    }
+    editor->SetOnSaved([this](const std::string& path) { RescanAndSelect(path); });
+    editor->Show();
+}
+
+void StartupDialog::RescanAndSelect(const std::string& savedPath)
+{
+    namespace fs = std::filesystem;
+    ScanFixturesFolder();
+    // Match by file, not spelling (the save dialog's path and the scanned
+    // one can differ in separators or case).
+    std::error_code ec;
+    for (const std::string& p : m_fixturePaths)
+    {
+        if (p == kParametricRow || p == kDynamicRow) continue;
+        if (fs::equivalent(fs::path(p), fs::path(savedPath), ec))
+        {
+            PreSelectFixture(p);
+            break;
+        }
+    }
+    UpdateEditButton();
 }
 
 void StartupDialog::OnOK(wxCommandEvent&)
@@ -493,6 +680,30 @@ void StartupDialog::AcceptSelection()
 
 void StartupDialog::RefreshPreview()
 {
+    UpdateEditButton();
+
+    // Manufacturer line, plus how the fixture relates to the loaded machine.
+    {
+        const wxString dot = wxString::FromUTF8("  \xC2\xB7  ");
+        wxString maker = "Manufacturer: ";
+        if (m_fixture.kind != FixtureKind::Library)
+            maker << "built in";
+        else if (!m_fixture.IsValid() || m_fixture.manufacturer.empty())
+            maker << wxString::FromUTF8("\xE2\x80\x94");
+        else
+            maker << wxString::FromUTF8(m_fixture.manufacturer.c_str());
+        if (m_machine && m_fixture.IsValid())
+        {
+            const wxString machineName = wxString::FromUTF8(m_machine->name.c_str());
+            const Fit fit = FitOf(m_fixture);
+            if (fit == Fit::Recommended)
+                maker << dot << "Recommended for " << machineName;
+            else if (fit == Fit::SameMaker)
+                maker << dot << "Same manufacturer as " << machineName;
+        }
+        m_lblMaker->SetLabel(maker);
+    }
+
     if (m_fixture.kind == FixtureKind::Parametric)
     {
         m_lblModelA->SetLabel("Parametric box — fixed size, split at the parting plane");

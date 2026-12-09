@@ -94,6 +94,41 @@ namespace
             if (ParseNumber(value, v)) dst = v;
             else warn(key + " = \"" + value + "\" is not a number (left unset)");
         }
+
+        // Comma-separated numbers ("5, 6.5, 8"); blank = empty list. A bad
+        // entry is skipped with a warning, the rest kept.
+        void NumberList(const std::string& key, const std::string& value, std::vector<double>& dst) const
+        {
+            dst.clear();
+            size_t start = 0;
+            while (start <= value.size())
+            {
+                const size_t comma = value.find(',', start);
+                const std::string item = Trim(value.substr(start,
+                    comma == std::string::npos ? std::string::npos : comma - start));
+                if (!item.empty())
+                {
+                    double v = 0.0;
+                    if (ParseNumber(item, v)) dst.push_back(v);
+                    else warn(key + ": \"" + item + "\" is not a number (skipped)");
+                }
+                if (comma == std::string::npos) break;
+                start = comma + 1;
+            }
+        }
+
+        // Exactly two numbers, "x, z" (brackets optional: "(x, z)").
+        bool Pair(const std::string& key, const std::string& value, double& a, double& b) const
+        {
+            std::string v = value;
+            if (v.size() >= 2 && v.front() == '(' && v.back() == ')') v = Trim(v.substr(1, v.size() - 2));
+            const size_t comma = v.find(',');
+            if (comma != std::string::npos && v.find(',', comma + 1) == std::string::npos &&
+                ParseNumber(Trim(v.substr(0, comma)), a) && ParseNumber(Trim(v.substr(comma + 1)), b))
+                return true;
+            warn(key + " = \"" + value + "\" is not \"x, z\" (skipped)");
+            return false;
+        }
     };
 
     bool ReadSection(const std::string& path, const char* section,
@@ -302,5 +337,273 @@ std::vector<Clamp> ClampFile::Scan(const std::string& folder, std::vector<std::s
 {
     return ScanFolder<Clamp>(folder, kExtension,
         [](const std::string& p, Clamp& c, std::string& e) { return Load(p, c, e); },
+        problems);
+}
+
+// ===========================================================================
+// Machine configurations (.mach)
+// ===========================================================================
+bool ConfigurationFile::Load(const std::string& path, MachineConfiguration& out, std::string& error,
+                             std::vector<std::string>* warnings)
+{
+    MachineConfiguration m;
+    m.path = path;
+    const bool ok = ReadSection(path, "machine",
+        [&m](const std::string& key, const std::string& value, const KeyReader&)
+        {
+            if (key == "name")                m.name = value;
+            else if (key == "manufacturer")   m.manufacturer = value;
+            else if (key == "description")    m.description = UnescapeText(value);
+            else if (key == "injection_unit") m.injectionUnit = value;
+            else if (key == "clamp")          m.clamp = value;
+            else if (key == "ejection")       m.ejection = value;
+            else if (key == "recommended_fixture")
+            {
+                if (!value.empty()) m.recommendedFixtures.push_back(value);   // blank = template line
+            }
+            else return false;
+            return true;
+        }, error, warnings);
+    if (!ok) return false;
+    if (m.name.empty()) m.name = StemOf(path);
+    out = std::move(m);
+    return true;
+}
+
+bool ConfigurationFile::Save(const std::string& path, const MachineConfiguration& m, std::string& error)
+{
+    // One line per recommended fixture; a blank one keeps the key in the
+    // template when there are none.
+    std::string recommended;
+    for (const std::string& ref : m.recommendedFixtures)
+        if (!Trim(ref).empty()) recommended += "recommended_fixture = " + Trim(ref) + "\n";
+    if (recommended.empty()) recommended = "recommended_fixture =\n";
+
+    const std::string text =
+        "# Mould3r machine configuration (.mach)\n"
+        "# A whole machine: the injection unit, clamp and ejection system it uses.\n"
+        "# Each names a FILE in its library folder (Machines/Injection Units,\n"
+        "# Machines/Clamps, Machines/Ejection); blank = N/A.\n"
+        "\n"
+        "[machine]\n"
+        "version = " + std::to_string(kVersion) + "\n"
+        "\n"
+        "# Machine name, as listed in Select Machine (blank = file name)\n"
+        "name = " + m.name + "\n"
+        "# Maker of the machine\n"
+        "manufacturer = " + m.manufacturer + "\n"
+        "# Free text on one line: \\n starts a new line, \\\\ is a backslash\n"
+        "description = " + EscapeText(m.description) + "\n"
+        "\n"
+        "# Injection unit (.inj file in Machines/Injection Units)\n"
+        "injection_unit = " + m.injectionUnit + "\n"
+        "# Clamp (.clmp file in Machines/Clamps)\n"
+        "clamp = " + m.clamp + "\n"
+        "# Ejection system (.ejct file in Machines/Ejection)\n"
+        "ejection = " + m.ejection + "\n"
+        "\n"
+        "# Fixtures known to work well with this machine (.fixture files in\n"
+        "# Fixtures), one line each; none = no recommendation\n" +
+        recommended;
+    return WriteText(path, text, error);
+}
+
+std::vector<MachineConfiguration> ConfigurationFile::Scan(const std::string& folder,
+                                                          std::vector<std::string>* problems)
+{
+    return ScanFolder<MachineConfiguration>(folder, kExtension,
+        [](const std::string& p, MachineConfiguration& m, std::string& e) { return Load(p, m, e); },
+        problems);
+}
+
+std::string ConfigurationFile::LibraryRef(const std::string& libraryFolder, const std::string& filePath)
+{
+    std::error_code ec;
+    const fs::path rel = fs::relative(fs::path(filePath), fs::path(libraryFolder), ec);
+    if (ec || rel.empty() || *rel.begin() == "..")
+        return fs::path(filePath).filename().generic_string();
+    return rel.generic_string();
+}
+
+bool ConfigurationFile::SameRef(const std::string& a, const std::string& b)
+{
+    auto norm = [](const std::string& s)
+    {
+        std::string t = Lower(Trim(s));
+        std::replace(t.begin(), t.end(), '\\', '/');
+        return t;
+    };
+    return !a.empty() && norm(a) == norm(b);
+}
+
+int ConfigurationFile::RecommendedFixtureIndex(const MachineConfiguration& m, const std::string& fixturesFolder,
+                                               const std::string& fixturePath)
+{
+    if (fixturePath.empty()) return -1;
+    std::error_code ec;
+    const bool haveFile = fs::exists(fs::path(fixturePath), ec);
+    const std::string ownRef = LibraryRef(fixturesFolder, fixturePath);
+    for (size_t i = 0; i < m.recommendedFixtures.size(); ++i)
+    {
+        const std::string& ref = m.recommendedFixtures[i];
+        const fs::path candidate = fs::path(fixturesFolder) / fs::path(ref);
+        std::error_code ec2;
+        if (haveFile && fs::exists(candidate, ec2))
+        {
+            if (fs::equivalent(candidate, fs::path(fixturePath), ec2)) return (int)i;
+            continue;   // both are real files, and different ones
+        }
+        if (SameRef(ref, ownRef)) return (int)i;
+    }
+    return -1;
+}
+
+bool LibraryNameLess(const std::string& a, const std::string& b)
+{
+    return NaturalLess(a, b);
+}
+
+bool SameManufacturer(const std::string& a, const std::string& b)
+{
+    const std::string x = ManufacturerKey(a);
+    return !x.empty() && x == ManufacturerKey(b);
+}
+
+std::string ManufacturerKey(const std::string& manufacturer)
+{
+    return Lower(Trim(manufacturer));
+}
+
+bool ManufacturerLess(const std::string& a, const std::string& b)
+{
+    const std::string ka = ManufacturerKey(a), kb = ManufacturerKey(b);
+    if (ka == kb || ka.empty()) return false;
+    if (kb.empty()) return true;
+    return NaturalLess(ka, kb);
+}
+
+std::string ConfigurationFile::EscapeText(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text)
+    {
+        if (c == '\\')      out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c != '\r') out += c;
+    }
+    return out;
+}
+
+std::string ConfigurationFile::UnescapeText(const std::string& line)
+{
+    std::string out;
+    out.reserve(line.size());
+    for (size_t i = 0; i < line.size(); ++i)
+    {
+        if (line[i] == '\\' && i + 1 < line.size())
+        {
+            if (line[i + 1] == 'n')       { out += '\n'; ++i; continue; }
+            if (line[i + 1] == '\\')     { out += '\\'; ++i; continue; }
+        }
+        out += line[i];
+    }
+    return out;
+}
+
+std::string ConfigurationFile::FileStemFor(const std::string& name)
+{
+    std::string s = Trim(name);
+    for (char& c : s)
+        if (std::string("<>:\"/\\|?*").find(c) != std::string::npos || (unsigned char)c < 32) c = '_';
+    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();   // Windows rejects these
+    return s.empty() ? std::string("Machine") : s;
+}
+
+// ===========================================================================
+// Ejection systems (.ejct)
+// ===========================================================================
+bool EjectionFile::Load(const std::string& path, EjectionSystem& out, std::string& error,
+                        std::vector<std::string>* warnings)
+{
+    EjectionSystem s;
+    s.path = path;
+    const bool ok = ReadSection(path, "ejection",
+        [&s](const std::string& key, const std::string& value, const KeyReader& rd)
+        {
+            if (key == "name")               s.name = value;
+            else if (key == "manufacturer")  s.manufacturer = value;
+            else if (key == "pin_diameters") rd.NumberList(key, value, s.pinDiametersMm);
+            else if (key == "max_force")     rd.Number(key, value, s.maxForceKN);
+            else if (key == "stroke")        rd.Number(key, value, s.strokeMm);
+            else if (key == "plane_offset")
+            {
+                rd.Number(key, value, s.planeOffsetMm);
+                if (s.planeOffsetMm && *s.planeOffsetMm < 0.0)
+                {
+                    rd.warn("plane_offset is a distance; using " +
+                            FormatNumber(-*s.planeOffsetMm) + " (the ejector side is -Y)");
+                    s.planeOffsetMm = -*s.planeOffsetMm;
+                }
+            }
+            else if (key == "pin")
+            {
+                if (Trim(value).empty()) return true;   // blank line in the template
+                EjectionSystem::PinLocation p;
+                if (rd.Pair(key, value, p.x, p.z)) s.pinLocations.push_back(p);
+            }
+            else return false;
+            return true;
+        }, error, warnings);
+    if (!ok) return false;
+    if (s.name.empty()) s.name = StemOf(path);
+    out = std::move(s);
+    return true;
+}
+
+bool EjectionFile::Save(const std::string& path, const EjectionSystem& ej, std::string& error)
+{
+    std::string diameters;
+    for (size_t i = 0; i < ej.pinDiametersMm.size(); ++i)
+        diameters += (i ? ", " : "") + FormatNumber(ej.pinDiametersMm[i]);
+
+    std::string text =
+        "# Mould3r ejection system (.ejct)\n"
+        "# Every value is optional: leave it blank if the spec sheet doesn't give it.\n"
+        "# Lengths are in mm, forces in kN (1 lbf = 0.00444822 kN). The ejector side\n"
+        "# is mould half B (-Y): the ejector plane sits plane_offset below the\n"
+        "# parting plane (y = -plane_offset).\n"
+        "\n"
+        "[ejection]\n"
+        "version = " + std::to_string(kVersion) + "\n"
+        "\n"
+        "# Model name, as listed in Injection Setup (blank = file name)\n"
+        "name = " + ej.name + "\n"
+        "# Maker of the ejection system\n"
+        "manufacturer = " + ej.manufacturer + "\n"
+        "\n"
+        "# Ejector pin diameters the system takes [mm], comma-separated\n"
+        "# (blank = any size, e.g. too many options to list)\n"
+        "pin_diameters = " + diameters + "\n"
+        "# Distance from the parting plane to the ejector plane [mm]\n"
+        "plane_offset = " + FormatNumber(ej.planeOffsetMm) + "\n"
+        "# Maximum ejection (forward) force [kN]\n"
+        "max_force = " + FormatNumber(ej.maxForceKN) + "\n"
+        "# Maximum ejector travel [mm]\n"
+        "stroke = " + FormatNumber(ej.strokeMm) + "\n"
+        "\n"
+        "# Possible pin locations on the ejector plane, one \"pin = x, z\" line each\n"
+        "# [mm, scene axes, about the mould centre]; y comes from plane_offset.\n"
+        "# No pin lines = pins can go anywhere (no discrete pattern).\n";
+    for (const EjectionSystem::PinLocation& p : ej.pinLocations)
+        text += "pin = " + FormatNumber(p.x) + ", " + FormatNumber(p.z) + "\n";
+    return WriteText(path, text, error);
+}
+
+std::vector<EjectionSystem> EjectionFile::Scan(const std::string& folder,
+                                               std::vector<std::string>* problems)
+{
+    return ScanFolder<EjectionSystem>(folder, kExtension,
+        [](const std::string& p, EjectionSystem& s, std::string& e) { return Load(p, s, e); },
         problems);
 }

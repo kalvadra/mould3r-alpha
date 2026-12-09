@@ -465,6 +465,14 @@ struct VentInstance
     // cut with its plain overrun). Cut sites use max(overrun, embedExtension).
     float     embedExtension = 0.0f;
 
+    // Auto-embed at the OTHER end: the extension (mm, past the path's end
+    // along its final tangent) that carries the WHOLE end cross-section out
+    // of the mould blank, so a curved or angled outer wall can't leave steel
+    // across part of the vent's exit. Derived at Generate Mould alongside
+    // embedExtension, never saved; 0 when off, nothing needed, or unresolved
+    // (flagged). Cut sites use max(overrunEnd, exitExtension).
+    float     exitExtension = 0.0f;
+
     void Destroy() { solid.Destroy(); }
 };
 
@@ -549,8 +557,11 @@ struct GateFeature
 // MainFrame UI at rebuild time. Built in RebuildEjectorSolids on GLCanvas.
 //
 // Snapping target sources (handled in GLCanvas, not here): sprue parting
-// point, any runner segment, any gate segment, or any object surface. The
-// chosen world-space hit lands in `point`. There is no normal because the
+// point, any runner segment, any gate segment, or any object surface. When
+// the loaded machine's ejection system lists discrete pin locations, those
+// replace all of the above: placement snaps to the nearest free location and
+// `point` is where a pin rising there meets the runner / part (see
+// GLCanvas::EjectorSite). The chosen world-space hit lands in `point`. There is no normal because the
 // snap surfaces don't share a normal concept — a runner segment is a line,
 // a gate path is a line, an object face has a normal but the sprue parting
 // point has none. For now the geometry is always extruded -Y regardless of
@@ -561,6 +572,20 @@ struct EjectorFeature
 {
     glm::vec3 point{ 0.0f };
     SolidMesh solid;
+
+    // Machine-site pin (placed on one of the machine ejection system's pin
+    // locations — see GLCanvas::EjectorSite). The pin rises from the ejector
+    // plane at y = baseY up to `point`, where it first meets a part, or the
+    // parting plane (y = 0) when no part is in the way; Auto-embed then
+    // pushes the top a further embedExtension into the part so the whole pin
+    // face is engaged on a curved / sloped underside. Its length is derived,
+    // not the card's Length. `point` is re-fitted (GLCanvas::RefitSiteEjectors)
+    // whenever the ejectors are rebuilt and at Generate Mould, so it follows
+    // the parts. A free-placed pin (siteAnchored false) keeps the old
+    // geometry: card Length straight down from `point`.
+    bool      siteAnchored   = false;
+    float     baseY          = 0.0f;   // ejector-plane height (saved)
+    float     embedExtension = 0.0f;   // derived, never saved
 
     void Destroy() { solid.Destroy(); }
 };

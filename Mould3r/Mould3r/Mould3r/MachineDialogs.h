@@ -1,0 +1,277 @@
+#pragma once
+// ===========================================================================
+// MachineDialogs.h — Machine > Select Machine... and Configure Machine...
+//
+//   MachineSelectDialog   the machine counterpart of the fixture picker
+//                         (StartupDialog): the saved configurations
+//                         (Machines/Configurations/*.mach) with the injection
+//                         unit, clamp and ejection each uses, a preview card,
+//                         and New Machine... / Cancel / Select.
+//   MachineConfigDialog   a machine's three parts — Injection Unit, Clamp,
+//                         Ejection — picked from their libraries, plus its
+//                         name and its recommended fixtures (ticked from the
+//                         fixture library). Save writes the .mach file.
+//   RecommendedFixtureDialog
+//                         shown when the machine changes and the loaded
+//                         fixture isn't one it recommends: offers to switch.
+//   LibraryFilterPanel    the Sort by / Manufacturer sidebar on the left of
+//                         Select Machine and Select Fixture.
+//
+// Both share the fixture picker's frameless look (custom title row you can
+// drag, hairline border, DWM-rounded corners on Win11) via
+// FramelessMachineDialog. MachineText formats a unit's figures for these
+// dialogs and for the ribbon's Injection Setup tooltips, so the three agree.
+// ===========================================================================
+
+#include <wx/wx.h>
+#include <wx/listctrl.h>
+
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "FixtureFile.h"
+#include "MachineFile.h"
+
+// A .fixture file in the fixture library (AppPaths::Fixtures(), subfolders
+// included), as the machine dialogs and the fixture picker list it.
+struct LibraryFixture
+{
+    std::string       path;   // the .fixture file
+    std::string       ref;    // its ref for a machine's recommended_fixture lines
+    std::string       name;   // file stem: the name the picker and ribbon show
+    FixtureDefinition def;
+};
+
+// The fixture library, sorted by name (LibraryNameLess). Files that don't load
+// are skipped; a missing folder is an empty library.
+std::vector<LibraryFixture> ScanFixtureLibrary();
+
+namespace MachineText
+{
+    // Multi-line figures (no name / manufacturer), "not specified" where unset.
+    wxString InjectionUnitDetails(const InjectionUnit& u);
+    wxString ClampDetails(const Clamp& c);
+    wxString EjectionDetails(const EjectionSystem& e);
+
+    // Name, manufacturer, then the details: the Injection Setup tooltips.
+    wxString InjectionUnitTip(const InjectionUnit& u);
+    wxString ClampTip(const Clamp& c);
+    wxString EjectionTip(const EjectionSystem& e);
+
+    // One line for a list cell / preview card: "name (figures, ...)".
+    wxString InjectionUnitBrief(const InjectionUnit& u);
+    wxString ClampBrief(const Clamp& c);
+    wxString EjectionBrief(const EjectionSystem& e);
+}
+
+struct MachineLibraries;
+namespace MachineText
+{
+    // A whole machine for a tooltip: name, manufacturer, description, then one
+    // line per part ("Injection Unit: <brief>", N/A, or Missing: <file>).
+    wxString MachineTip(const MachineConfiguration& m, const MachineLibraries& libs);
+}
+
+// The machine libraries as one scan, plus how to show a configuration's refs.
+struct MachineLibraries
+{
+    std::vector<InjectionUnit>  units;
+    std::vector<Clamp>          clamps;
+    std::vector<EjectionSystem> ejections;
+    std::string unitsFolder, clampsFolder, ejectionFolder;
+
+    void Scan();   // from AppPaths::InjectionUnits() / Clamps() / EjectionSystems()
+
+    // A ref's list label: the element's name, "N/A" for blank, or
+    // "Missing: <ref>" when the file isn't in the library.
+    wxString UnitLabel(const std::string& ref) const;
+    wxString ClampLabel(const std::string& ref) const;
+    wxString EjectionLabel(const std::string& ref) const;
+
+    // The same, with the part's figures: MachineText::*Brief, or N/A / Missing.
+    wxString UnitBrief(const std::string& ref) const;
+    wxString ClampBrief(const std::string& ref) const;
+    wxString EjectionBrief(const std::string& ref) const;
+};
+
+// Frameless dialog chrome shared by the two machine dialogs.
+class FramelessMachineDialog : public wxDialog
+{
+public:
+    FramelessMachineDialog(wxWindow* parent, const wxString& title, const wxSize& size);
+
+protected:
+    wxPanel*    Content() const { return m_content; }
+    wxBoxSizer* Body() const { return m_body; }   // vertical, title row already added
+
+    // Call at the end of the derived constructor: sizer, centring, corners.
+    void FinishLayout();
+
+private:
+    void OnTitleMouseDown(wxMouseEvent&);
+    void OnTitleMouseUp(wxMouseEvent&);
+    void OnTitleMouseMove(wxMouseEvent&);
+    void OnTitleCaptureLost(wxMouseCaptureLostEvent&);
+
+    wxPanel*    m_content = nullptr;
+    wxPanel*    m_titleRow = nullptr;
+    wxBoxSizer* m_body = nullptr;
+    wxPoint     m_dragOffset;
+    bool        m_dragging = false;
+};
+
+// ---------------------------------------------------------------------------
+// Configure Machine: name + Injection Unit / Clamp / Ejection.
+// ---------------------------------------------------------------------------
+class MachineConfigDialog : public FramelessMachineDialog
+{
+public:
+    // `seed` fills the fields. With a seed.path the dialog edits that file
+    // (Save overwrites it); without, Save creates a new .mach in
+    // Machines/Configurations named for the machine.
+    MachineConfigDialog(wxWindow* parent, const MachineConfiguration& seed);
+
+    // The saved configuration (path set) once ShowModal returned wxID_OK.
+    const MachineConfiguration& GetConfiguration() const { return m_config; }
+
+private:
+    struct Section
+    {
+        wxChoice*     choice = nullptr;
+        wxStaticText* details = nullptr;
+        // Per choice item, the library ref it stands for ("" = N/A). A seed
+        // ref whose file is missing gets its own "Missing: ..." item, so an
+        // edit doesn't silently drop it.
+        std::vector<std::string> refs;
+    };
+    Section AddSection(const wxString& title);
+    void    FillChoices(const MachineConfiguration& seed);
+    void    UpdateDetails();
+    void    AddFixtureCard(wxSizer* column);
+    void    FillFixtures(const MachineConfiguration& seed);
+    void    OnSave(wxCommandEvent&);
+
+    MachineLibraries     m_libs;
+    MachineConfiguration m_config;
+    wxBoxSizer*          m_left = nullptr;          // name fields + the three parts
+    wxTextCtrl*          m_name = nullptr;
+    wxTextCtrl*          m_manufacturer = nullptr;
+    wxTextCtrl*          m_description = nullptr;   // multi-line
+    Section              m_unit, m_clamp, m_ejection;
+
+    // Recommended fixtures: one tick-box row per library fixture, then one
+    // per recommended ref whose file is missing (kept ticked, so an edit
+    // doesn't silently drop it). m_fixtureRefs is parallel to the rows. A
+    // list control with tick boxes, not wxCheckListBox: on Windows that one
+    // draws each item in the system's white, whatever the list's colours.
+    wxListCtrl*              m_fixtures = nullptr;
+    std::vector<std::string> m_fixtureRefs;
+};
+
+// ---------------------------------------------------------------------------
+// The filter / sort sidebar on the left of Select Machine and Select Fixture:
+//
+//   SORT BY
+//   [ Name            v]
+//   MANUFACTURER        Clear
+//   [ ] Acme Tooling (1)
+//   [x] Buster Beagle (3)
+//   [ ] No manufacturer (1)
+//
+// The manufacturers come from the items listed (SetManufacturers), grouped
+// case-insensitively, with a count each. Nothing ticked shows everything;
+// ticking one or more shows only those makers' items. The owner rebuilds its
+// list whenever OnChanged fires.
+// ---------------------------------------------------------------------------
+class LibraryFilterPanel : public wxPanel
+{
+public:
+    // `sorts`: the Sort by choices, in order; the first is selected.
+    LibraryFilterPanel(wxWindow* parent, const wxArrayString& sorts);
+
+    // The manufacturer of every listed item (blank allowed = none). Rebuilds
+    // the maker list, keeping ticks on makers that are still there.
+    void SetManufacturers(const std::vector<std::string>& perItem);
+
+    // Is an item from `manufacturer` shown? (Nothing ticked = all are.)
+    bool Accepts(const std::string& manufacturer) const;
+    bool IsFiltering() const { return !m_ticked.empty(); }
+
+    int  GetSort() const;   // index into `sorts`
+
+    void OnChanged(std::function<void()> fn) { m_onChange = std::move(fn); }
+
+private:
+    struct Maker { std::string key; wxString label; int count = 0; };
+    void FillMakers();
+    void Changed() { if (m_onChange) m_onChange(); }
+
+    wxChoice*             m_sort = nullptr;
+    wxListCtrl*           m_makers = nullptr;
+    std::vector<Maker>    m_makerRows;   // parallel to m_makers' rows
+    std::set<std::string> m_ticked;      // ManufacturerKey of each ticked maker
+    std::function<void()> m_onChange;
+    bool                  m_filling = false;   // ignore check events while refilling
+};
+
+// ---------------------------------------------------------------------------
+// The machine changed and the loaded fixture isn't one it recommends: offer
+// its recommended fixture (a list to pick from when it has several).
+// ---------------------------------------------------------------------------
+class RecommendedFixtureDialog : public FramelessMachineDialog
+{
+public:
+    // `options`: the machine's recommended fixtures that are in the library
+    // (at least one). `currentFixture`: the loaded fixture's name, or empty
+    // for none. `note`: an extra line on what switching does (may be empty).
+    RecommendedFixtureDialog(wxWindow* parent, const MachineConfiguration& machine,
+                             const wxString& currentFixture,
+                             const std::vector<LibraryFixture>& options,
+                             const wxString& note);
+
+    // The option to switch to, once ShowModal returned wxID_OK.
+    int GetChoice() const { return m_choice; }
+
+private:
+    wxListBox* m_list = nullptr;   // only with several options
+    int        m_choice = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Select Machine: the saved configurations.
+// ---------------------------------------------------------------------------
+class MachineSelectDialog : public FramelessMachineDialog
+{
+public:
+    // `currentPath`: the machine to pre-select (empty = none).
+    MachineSelectDialog(wxWindow* parent, const std::string& currentPath);
+
+    // The chosen configuration once ShowModal returned wxID_OK.
+    const MachineConfiguration& GetConfiguration() const { return m_chosen; }
+
+private:
+    enum Sort { kSortName, kSortManufacturer };   // the sidebar's Sort by choices
+
+    void ScanConfigurations(const std::string& selectPath);
+    void Populate();          // list rows from m_configs, the filter and the sort
+    void Select(long row);    // a list row (-1 = none)
+    void RefreshPreview();
+    void OnNewMachine(wxCommandEvent&);
+    void Accept();
+
+    MachineLibraries                  m_libs;
+    std::vector<MachineConfiguration> m_configs;   // every saved machine, by name
+    std::vector<size_t>               m_visible;   // per list row: index into m_configs
+    MachineConfiguration              m_chosen;
+    long                              m_row = -1;  // selected machine: index into m_configs
+
+    LibraryFilterPanel* m_filter = nullptr;
+    wxListCtrl*   m_list = nullptr;
+    wxStaticText* m_lblMaker = nullptr;
+    wxStaticText* m_lblDescription = nullptr;
+    wxStaticText* m_lblUnit = nullptr;
+    wxStaticText* m_lblClamp = nullptr;
+    wxStaticText* m_lblEjection = nullptr;
+};

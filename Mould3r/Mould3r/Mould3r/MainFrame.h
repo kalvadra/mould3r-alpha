@@ -9,7 +9,8 @@
 #include "StartupDialog.h"
 #include <wx/textctrl.h>
 #include "FixtureFile.h"
-#include "MachineFile.h"         // InjectionUnit / Clamp — Injection Setup's machine library
+#include "MachineDialogs.h"      // MachineConfiguration / MachineLibraries — the loaded machine
+#include <optional>
 #include "AppConfig.h"
 #include "StartupDialog.h"
 #include "ProjectFile.h"
@@ -43,6 +44,7 @@ class TransformPanel;    // forward decl — Move / Rotate / Scale side panel.
 class PlacePanel;        // forward decl — Place tool card (ToolPanels.h).
 class PatternPanel;      // forward decl — Pattern tool card (ToolPanels.h).
 class SprueEditToolbar;  // forward decl — m_sprueEditToolbar overlay (Edit Sprue).
+class CogButton;         // forward decl — Injection Setup's settings cogs, defined in MainFrame.cpp
 class CanvasToast;       // forward decl — bottom-centre viewport hint pill,
 class UpdateBanner;      // forward decl — bottom-right update notification
                          // card (U4); defined in MainFrame.cpp.
@@ -155,10 +157,20 @@ public:
     // mouth is embedded; see GLCanvas::RunAutoEmbedAnalysis.
     bool IsVentAutoEmbed() const;
     bool IsGateAutoEmbed() const;
+    // Ejector card's Auto-embed: a pin placed on a machine pin location is
+    // pushed up into the part until its whole face is engaged (FitEjectorPin).
+    bool IsEjectorAutoEmbed() const;
     float GetSubRunnerDiameter() const;
 
     float GetEjectorDiameter() const;
     float GetEjectorLength() const;
+
+    // The loaded machine's parts (as read at the last load), or nullptr when
+    // there's no machine, the part is N/A, or its file is missing. GLCanvas
+    // reads the ejection system's pin locations for Place Ejector's sites.
+    const InjectionUnit*  GetMachineInjectionUnit() const;
+    const Clamp*          GetMachineClamp() const;
+    const EjectionSystem* GetMachineEjection() const;
 
     // Indexer dimension accessors (mm regardless of unit system, same
     // convention as the getters above). GetIndexerExtraTolerance may
@@ -253,6 +265,13 @@ private:
     void OnImport(wxCommandEvent& evt);
     void OnCreateFixture(wxCommandEvent&);
     void OnChangeFixture(wxCommandEvent&);
+
+    // Machine menu. Select opens MachineSelectDialog (the saved machines,
+    // Machines/Configurations/*.mach); Configure opens MachineConfigDialog on
+    // the loaded machine, or on a new one when none is loaded. Both end in
+    // LoadMachine.
+    void OnSelectMachine(wxCommandEvent&);
+    void OnConfigureMachine(wxCommandEvent&);
 
     // Make `fixture` the scene's fixture: remember it, swap the fixture bodies,
     // injection points and per-feature defaults, and reset the mould state.
@@ -523,6 +542,7 @@ private:
     wxChoice* m_ejectorTypeChoice = nullptr;
     wxTextCtrl* m_ejectorDiameter = nullptr;
     wxTextCtrl* m_ejectorLength = nullptr;
+    wxCheckBox* m_ejectorAutoEmbed = nullptr;   // "Auto-embed" (default on)
 
     // Insert field members. An insert has no authored dimensions — its
     // geometry is whatever was imported — so the Settings panel carries the
@@ -555,38 +575,50 @@ private:
     wxPanel* CreateRibbon(wxWindow* parent);
 
     // ---- Injection Setup (ribbon centre section) ----------------------------
-    // Shown in Prepare and Preview, hidden in Casting. A "Machine" area
-    // (Configuration / Injection Unit / Clamp / Ejection, each backed by a
-    // library folder under AppPaths::Machines(); injection units are *.inj and
-    // clamps *.clmp files (MachineFile.h), Configuration and Ejection offer N/A
-    // only until their formats are defined) and a
-    // "Fixture" area (the fixture library + the two procedural boxes).
+    // Shown in Prepare and Preview, hidden in Casting. Two OUTPUT areas,
+    // "Machine" (the loaded machine's name; library formats in MachineFile.h)
+    // and "Fixture" (the loaded fixture's name), each with a cog opening its
+    // picker — the same Select Machine / Change Fixture as the menus.
     wxPanel* BuildInjectionSetup(wxWindow* parent);
 
-    // Rescan the machine libraries into their dropdowns, keeping each current
-    // selection when its file is still there (else N/A). Runs at build and when
-    // the frame is re-activated, like RefreshFixtureChoice.
-    void RefreshMachineChoices();
+    // ---- The loaded machine -------------------------------------------------
+    // Make `cfg` the loaded machine: resolve its parts from the libraries and
+    // show its name in Injection Setup > Machine; remembered for next launch.
+    // `interactive` warns (once, listing them) about part files that are
+    // missing; the silent form is for start-up and window re-activation.
+    void LoadMachine(const MachineConfiguration& cfg, bool interactive);
 
-    // The injection unit / clamp picked in Injection Setup, or nullptr for
-    // N/A. The values are as read at the last scan.
-    const InjectionUnit* GetSelectedInjectionUnit() const;
-    const Clamp*         GetSelectedClamp() const;
+    // Re-read the loaded machine's .mach and parts from disk (silent). Runs when
+    // the frame is re-activated, so edits made outside the app show up.
+    void RefreshMachine();
 
-    // Tooltips on the Injection Unit / Clamp dropdowns: the selection's figures.
-    void UpdateInjectionUnitTip();
-    void UpdateClampTip();
+    // The Machine area's label + tooltip from the loaded machine.
+    void UpdateMachineDisplay();
 
-    // Rescan the fixtures folder into the Fixture dropdown and select the
-    // current fixture (m_fixtureDef). Called after every fixture change, when
-    // the frame is re-activated (a fixture saved meanwhile shows up), and once
-    // at build. Never applies a fixture itself.
-    void RefreshFixtureChoice();
+    // (GetMachineInjectionUnit / Clamp / Ejection are public, next to the
+    // ejector getters, for GLCanvas.)
 
-    // Fixture dropdown pick: load the library fixture, or prompt for a
-    // procedural box's dimensions, then ApplyChosenFixture. A cancel or a
-    // failed load puts the dropdown back on the current fixture.
-    void OnFixtureChoice(wxCommandEvent&);
+    // The Fixture area's label + tooltip from the loaded fixture (m_fixtureDef).
+    // Called after every fixture change (LoadFixtureIntoScene, undo / redo),
+    // after a machine loads (the tooltip notes whether the machine recommends
+    // the fixture) and once at build.
+    void UpdateFixtureDisplay();
+
+    // ---- Recommended fixtures ------------------------------------------------
+    // The loaded machine for the fixture picker (its ordering), or nullptr.
+    const MachineConfiguration* LoadedMachine() const { return m_hasMachine ? &m_machine : nullptr; }
+
+    // Would loading `cfg` change the machine (another file, or the same file
+    // with a different recommended-fixture list)? Re-selecting the loaded
+    // machine as it is doesn't, so it doesn't prompt again.
+    bool IsMachineChange(const MachineConfiguration& cfg) const;
+
+    // After Select / Configure Machine changed the machine: if it recommends
+    // fixtures, the loaded fixture isn't one of them and at least one is in
+    // the library, offer to switch (RecommendedFixtureDialog). Switching goes
+    // through ApplyChosenFixture, as Change Fixture does; from Preview it
+    // returns to Prepare first. Not run for start-up, projects or refresh.
+    void OfferRecommendedFixture();
 
     // Centre the Injection Setup section on the ribbon (not merely in the gap
     // between the left and right groups), without letting it overlap either.
@@ -597,18 +629,24 @@ private:
     wxSizerItem* m_ribbonCentreSpacer = nullptr;   // sized by LayoutRibbon
     wxPanel*     m_injectionSetup = nullptr;
     wxWindow*    m_ribbonLogo = nullptr;          // hidden by LayoutRibbon when the ribbon is too narrow
-    wxChoice*    m_configChoice = nullptr;
-    wxChoice*    m_injUnitChoice = nullptr;
-    wxChoice*    m_clampChoice = nullptr;
-    wxChoice*    m_ejectionChoice = nullptr;
-    wxChoice*    m_fixtureChoice = nullptr;
-    // One entry per Fixture dropdown item: the .fixture path, or a procedural
-    // sentinel (see BuildInjectionSetup).
-    std::vector<std::string> m_fixtureChoiceKeys;
-    // The injection unit / clamp libraries as last scanned; dropdown item
-    // i + 1 is element i (item 0 is N/A).
-    std::vector<InjectionUnit> m_injectionUnits;
-    std::vector<Clamp>         m_clamps;
+    // Injection Setup's two read-only fields, each with a cog that opens its
+    // picker (Select Machine / Change Fixture).
+    wxPanel*      m_machineField = nullptr;
+    wxStaticText* m_machineLabel = nullptr;
+    CogButton*    m_machineCog = nullptr;
+    wxPanel*      m_fixtureField = nullptr;
+    wxStaticText* m_fixtureLabel = nullptr;
+    CogButton*    m_fixtureCog = nullptr;
+
+    // The loaded machine (m_hasMachine false = none). m_machine.path is its
+    // .mach file — empty or missing when it came from a project made
+    // elsewhere. The parts and the library scan are from the last load.
+    bool                          m_hasMachine = false;
+    MachineConfiguration          m_machine;
+    MachineLibraries              m_machineLibs;
+    std::optional<InjectionUnit>  m_machineUnit;
+    std::optional<Clamp>          m_machineClamp;
+    std::optional<EjectionSystem> m_machineEjection;
 
     GLCanvas* m_canvas = nullptr;
 
@@ -834,6 +872,8 @@ private:
         ID_CreateFixture,
         ID_ChangeFixture,
         ID_EditFixture,
+        ID_SelectMachine,      // Machine menu
+        ID_ConfigureMachine,
         ID_ClearVentPoints,
         ID_PlaceSprue,
         ID_ClearSprue,

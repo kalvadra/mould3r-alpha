@@ -98,6 +98,11 @@ public:
     // treat that as "no half here yet" and skip emission accordingly.
     HalfPose GetHalfPose(HalfSlot slot) const;
 
+    // Set a loaded half's pose (position, yaw / pitch / roll, scale) — the
+    // inverse of GetHalfPose, used when the editor reopens a saved fixture.
+    // No-op on an empty slot (`pose.valid` is ignored). Re-frames the camera.
+    void SetHalfPose(HalfSlot slot, const HalfPose& pose);
+
     // Load a STEP/STL/OBJ file into the given slot. Replaces any geometry
     // previously occupying that slot. On import failure, shows a message
     // box, clears the slot, and returns false. On success returns true and
@@ -294,8 +299,9 @@ private:
     // prior GL handles it owned are destroyed first.
     void UploadMesh(const FileImporter::MeshData& src, FixtureMesh& dst);
 
-    // Re-frame the camera to fit the combined AABB of every valid half.
-    // No-op when nothing is loaded.
+    // Re-frame the camera about the scene origin (also the nav cube's Home),
+    // at a distance that fits every valid half as posed. No-op when nothing
+    // is loaded.
     void FrameLoadedHalves();
 
     // ---- Selection helpers -------------------------------------------------

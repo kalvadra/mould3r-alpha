@@ -627,34 +627,35 @@ bool FixtureCanvas::LoadHalf(HalfSlot slot, const std::string& path)
 }
 
 // ---------------------------------------------------------------------------
-// FrameLoadedHalves — fit camera to the union of every valid half's AABB.
+// FrameLoadedHalves — orbit the scene origin, far enough to fit both halves.
 // ---------------------------------------------------------------------------
 void FixtureCanvas::FrameLoadedHalves()
 {
-    glm::vec3 mn(0.0f), mx(0.0f);
+    // The camera orbits the SCENE origin (the grid / parting-plane centre the
+    // fixture is authored around), not the models' own centre, so Home and
+    // every reframe come back to the same pivot. The distance still fits
+    // everything: the sphere about the origin reaching the farthest corner of
+    // either half's bounds, as posed (moved / rotated / scaled).
+    float radius = 0.0f;
     bool any = false;
     for (const FixtureMesh* m : { &m_meshA, &m_meshB })
     {
         if (!m->valid) continue;
-        if (!any)
+        any = true;
+        const glm::mat4 model = m->BuildModelMatrix();
+        for (int c = 0; c < 8; ++c)
         {
-            mn = m->aabbMin;
-            mx = m->aabbMax;
-            any = true;
-        }
-        else
-        {
-            mn = glm::min(mn, m->aabbMin);
-            mx = glm::max(mx, m->aabbMax);
+            const glm::vec3 local((c & 1) ? m->aabbMax.x : m->aabbMin.x,
+                                  (c & 2) ? m->aabbMax.y : m->aabbMin.y,
+                                  (c & 4) ? m->aabbMax.z : m->aabbMin.z);
+            radius = std::max(radius, glm::length(glm::vec3(model * glm::vec4(local, 1.0f))));
         }
     }
     if (!any) return;
 
-    const glm::vec3 center = 0.5f * (mn + mx);
-    const float radius = 0.5f * glm::length(mx - mn);
-    // Tiny floor on radius — degenerate AABBs (a single point, or a flat
-    // 2D shape) would otherwise frame to ~0 distance and clip.
-    m_camera.FrameSphere(center, std::max(radius, 1.0f));
+    // Tiny floor on radius — degenerate bounds (a single point at the origin)
+    // would otherwise frame to ~0 distance and clip.
+    m_camera.FrameSphere(glm::vec3(0.0f), std::max(radius, 1.0f));
     // The nav cube's Home returns to this framing (at the default angle).
     m_navCtl.SetHome(m_camera.GetTarget(), m_camera.GetDistance());
 }
@@ -1532,6 +1533,19 @@ FixtureCanvas::HalfPose FixtureCanvas::GetHalfPose(HalfSlot slot) const
     out.rollDeg = m.rollDeg;
     out.scale = m.scale;
     return out;
+}
+
+void FixtureCanvas::SetHalfPose(HalfSlot slot, const HalfPose& pose)
+{
+    FixtureMesh& m = (slot == HalfSlot::A) ? m_meshA : m_meshB;
+    if (!m.valid) return;
+    m.pos      = pose.pos;
+    m.yawDeg   = pose.yawDeg;
+    m.pitchDeg = pose.pitchDeg;
+    m.rollDeg  = pose.rollDeg;
+    m.scale    = (pose.scale > 0.0f) ? pose.scale : 1.0f;
+    FrameLoadedHalves();
+    Refresh(false);
 }
 
 // ---------------------------------------------------------------------------

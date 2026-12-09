@@ -244,6 +244,8 @@ bool FixtureFile::Load(const std::string& path,
                     (value == "true" || value == "1" || value == "yes");
             else if (key == "top_injection")
                 out.topInjection = TopInjectionFromKey(value);
+            else if (key == "manufacturer")
+                out.manufacturer = value;
         }
         else if (currentSection == Section::InjectionPoint && hasPending)
         {
@@ -392,6 +394,8 @@ bool FixtureFile::Save(const std::string& path,
     const std::string relB = MakeRelative(def.modelBPath, baseDir);
 
     file << "[fixture]\n";
+    if (!def.manufacturer.empty())
+        file << "manufacturer = " << def.manufacturer << "\n";
     file << "modelA = " << relA << "\n";
     file << "modelB = " << relB << "\n";
     if (def.allowPerimeterInjection)

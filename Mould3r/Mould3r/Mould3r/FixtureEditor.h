@@ -90,6 +90,24 @@ public:
         const std::string& modelBPath,
         ProgressCallback   progress = {});
 
+    // The fixture's manufacturer (UTF-8, may be empty), from
+    // CreateFixtureDialog; written into the .fixture on Generate Fixture.
+    void SetManufacturer(const std::string& manufacturer) { m_manufacturer = manufacturer; }
+
+    // Reopen a saved library fixture to keep working on it (Select Fixture's
+    // "Edit Fixture..."). Loads both halves (via SetInitialFixture, so the
+    // same progress reporting applies), then restores everything the file
+    // holds: each half's pose, the injection points + Fixture perimeter /
+    // Top plane options, every feature-default card (type + dimensions, in
+    // the editor's current units), the grid override, and the manufacturer.
+    // Save then defaults to the same file (overwrite prompt), and the title
+    // shows the fixture's name.
+    void LoadFixtureForEditing(const FixtureDefinition& def, ProgressCallback progress = {});
+
+    // Called with the .fixture path after a successful save, just before the
+    // editor closes — lets the opener (StartupDialog) rescan and select it.
+    void SetOnSaved(std::function<void(const std::string&)> fn) { m_onSaved = std::move(fn); }
+
     // Drive the visual state of every registered toggle button to reflect
     // a single active tool. Pass wxID_NONE to clear all toggles. Mirrors
     // the role MainFrame::SetActiveTool plays for the main tool grid.
@@ -237,6 +255,16 @@ private:
     // the .fixture file itself — if that becomes useful, the FixtureFile
     // schema will need a new field; deferred for now.
     std::string m_fixtureName;
+
+    // Manufacturer from CreateFixtureDialog (see SetManufacturer), or the
+    // reopened fixture's (LoadFixtureForEditing).
+    std::string m_manufacturer;
+
+    // The .fixture being edited (LoadFixtureForEditing); empty for a new
+    // fixture. Save defaults to this file.
+    std::string m_editingPath;
+
+    std::function<void(const std::string&)> m_onSaved;   // see SetOnSaved
 
     // Path text fields in the top ribbon (one per half). Editable
     // wxTextCtrls paired with adjacent "Select" buttons that open a

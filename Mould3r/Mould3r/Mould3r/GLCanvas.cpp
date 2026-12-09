@@ -276,8 +276,14 @@ void GLCanvas::SetTransformMode(TransformMode mode)
         m_runnerGhostActive = false;
         m_gateGhostActive = false;
         m_ejectorGhostActive = false;
+        m_ejectorGhostSite = -1;
         m_indexerGhostActive = false;
     }
+
+    // Entering Place / Edit Ejector re-reads the machine's ejector sites (the
+    // machine, parts or channels may have changed since the last visit).
+    if (mode == TransformMode::PlaceEjector || mode == TransformMode::EditEjector)
+        m_ejectorSitesDirty = true;
 
     // Clear AlignFace hover state and highlight VBO when leaving AlignFace.
     // The VBO itself is kept (just zeroed via vertex count) so we don't
@@ -2043,13 +2049,17 @@ void GLCanvas::RebuildEjectorSolids()
 
     // Defensive: degenerate dimensions would produce an invalid SolidMesh,
     // which is harmless but pointless to send to the GPU.
-    if (ejectorRadius < 1e-4f || ejectorLength < 1e-4f) return;
+    if (ejectorRadius < 1e-4f) return;
+
+    // Machine-site pins follow the parts: re-fit their contact + Auto-embed.
+    RefitSiteEjectors(/*recordFlags=*/false);
 
     for (EjectorFeature& ef : m_ejectors)
     {
-        const glm::vec3 start = ef.point;
-        const glm::vec3 end = start + glm::vec3(0.0f, -ejectorLength, 0.0f);
-        ef.solid = BuildCylinderMesh(start, end, ejectorRadius, 0.0f);
+        glm::vec3 top;
+        float     len = 0.0f;
+        if (!EjectorPinSpan(ef, ejectorLength, top, len)) continue;
+        ef.solid = BuildCylinderMesh(top, top - glm::vec3(0.0f, len, 0.0f), ejectorRadius, 0.0f);
     }
 }
 
@@ -3719,8 +3729,12 @@ void GLCanvas::RunAutoEmbedAnalysis()
 {
     m_lastEmbedFlags.clear();
     m_lastEmbedFlagMeshes.clear();
-    for (VentInstance& v : m_vents) v.embedExtension = 0.0f;
+    for (VentInstance& v : m_vents) { v.embedExtension = 0.0f; v.exitExtension = 0.0f; }
     for (GateFeature& g : m_gates)  g.embedExtension = 0.0f;
+
+    // Machine-site ejectors: re-fit to the current parts and flag any whose
+    // face can't be fully engaged (their own Auto-embed checkbox).
+    RefitSiteEjectors(/*recordFlags=*/true);
 
     bool  ventOn = true, gateOn = true;
     float gateRadius = 1.5f, draftAngle = 1.0f;
@@ -3733,6 +3747,13 @@ void GLCanvas::RunAutoEmbedAnalysis()
     }
     const GateDims gateDims = ReadGateDims();
     if ((!ventOn || m_vents.empty()) && (!gateOn || m_gates.empty())) return;
+
+    // The mould blank (both fixture halves, uncut) for the vent-exit check.
+    std::vector<FeatureEmbed::BodyMesh> mouldBodies;
+    for (const SceneObject& fx : m_fixtures)
+        if (fx.cpuVerts.size() >= 9 && fx.cpuIndices.size() >= 3)
+            mouldBodies.push_back(FeatureEmbed::BodyMesh{ &fx.cpuVerts, &fx.cpuIndices,
+                                                          fx.BuildModelMatrix() });
 
     // The cavity is the union of every moulded object. Cache each one's
     // world bounding sphere so a feature only traces the objects its line
@@ -3857,6 +3878,56 @@ void GLCanvas::RunAutoEmbedAnalysis()
                 FeatureEmbed::RectSamples(side, up, hw, hd);
             vent.embedExtension = analyse(false, i, origin, -tangent, offsets, {}, vp,
                 std::sqrt(hw * hw + hd * hd) * 1.6f + 1.0f);
+
+            // ---- The other end: out of the mould --------------------------
+            // The end cross-section, exactly as the cut extends it (the last
+            // station along its tangent), traced OUTWARD against the blank.
+            // A line that starts inside the blank must travel to where it
+            // leaves it; the deepest such exit (+ margin) carries the whole
+            // end into the open. Lines already outside need nothing.
+            if (mouldBodies.empty()) continue;
+            glm::vec3 endPos, endTangent, endSide;
+            if (path.kind == PathKind::Simple)
+            {
+                endPos     = path.end;
+                endTangent = tangent;
+                endSide    = side;
+            }
+            else
+            {
+                const std::vector<PathStation> st = SamplePath(path);
+                endPos     = st.back().pos;
+                endTangent = st.back().tangent;
+                endSide    = st.back().sideAxis;
+            }
+            const std::vector<glm::vec3> endOffsets =
+                FeatureEmbed::RectSamples(endSide, up, hw, hd);
+            const FeatureEmbed::Result r = FeatureEmbed::Analyze(endPos, endTangent,
+                endOffsets, mouldBodies, vp);
+            if (!r.analysed) continue;
+            float need = 0.0f;
+            int   stuck = 0;
+            for (const FeatureEmbed::LineResult& lr : r.lines)
+            {
+                if (lr.state != FeatureEmbed::LineState::Embedded) continue;   // already outside
+                const float want = lr.exit + kAutoEmbedMargin;
+                if (want > kAutoEmbedMaxMm) ++stuck;
+                else need = std::max(need, want);
+            }
+            if (stuck == 0)
+            {
+                vent.exitExtension = need;
+                continue;
+            }
+            EmbedFlag f;
+            f.ventExit    = true;
+            f.index       = i;
+            f.samples     = r.samples;
+            f.unreachable = stuck;
+            f.limit       = kAutoEmbedMaxMm;
+            m_lastEmbedFlags.push_back(f);
+            m_lastEmbedFlagMeshes.push_back(EmbedFlagSphere(endPos,
+                std::sqrt(hw * hw + hd * hd) * 1.6f + 1.0f));
         }
     }
 
@@ -3962,19 +4033,25 @@ wxString GLCanvas::BuildEmbedWarningText() const
     for (const EmbedFlag& f : m_lastEmbedFlags)
     {
         const wxString name = wxString::Format("%s %d",
-            f.isGate ? "Gate" : "Vent", f.index + 1);
-        if (f.noPart)
+            f.isEjector ? "Ejector" : f.isGate ? "Gate" : "Vent", f.index + 1);
+        const double pct = 100.0 * f.unreachable / std::max(1, f.samples);
+        if (f.ventExit)
+            text += wxString::Format(
+                "  - %s: %.0f%% of its end can't clear the mould within %.1f mm.\n",
+                name, pct, f.limit);
+        else if (f.noPart)
             text += wxString::Format(
                 "  - %s: its mouth never meets the part within %.1f mm.\n",
                 name, f.limit);
         else
             text += wxString::Format(
-                "  - %s: %.0f%% of its mouth can't reach the part within %.1f mm.\n",
-                name, 100.0 * f.unreachable / std::max(1, f.samples), f.limit);
+                "  - %s: %.0f%% of its %s can't reach the part within %.1f mm.\n",
+                name, pct, f.isEjector ? "face" : "mouth", f.limit);
     }
 
-    text += "\nThese were cut with their normal overrun and are marked with a red "
-            "sphere in Preview. Try reducing the gate / vent size or moving it.";
+    text += "\nThese were cut with their normal overrun (an ejector stops where it "
+            "meets the part) and are marked with a red sphere in Preview. Try reducing "
+            "the feature's size or moving it.";
 
     // A Fan keeps widening as it is pushed back, so its own taper can be what
     // stops the end face from ever fitting inside the part.
@@ -3984,6 +4061,110 @@ wxString GLCanvas::BuildEmbedWarningText() const
         text += " A Fan gate keeps widening as it is extended into the part, so a "
                 "smaller Taper angle or Width can also let it seat.";
     return text;
+}
+
+// ---------------------------------------------------------------------------
+// Machine-site ejector pins — see EjectorPinFit / EjectorSite in GLCanvas.h.
+// ---------------------------------------------------------------------------
+GLCanvas::EjectorPinFit GLCanvas::FitEjectorPin(float x, float z, float baseY, float radius,
+                                                bool autoEmbed)
+{
+    // A part whose underside sits on the parting plane (y = 0) still counts
+    // as "met" rather than as the plane.
+    constexpr float kOnPlaneTol = 1e-3f;
+    EjectorPinFit fit;
+    const float reach = -baseY;   // ejector plane -> parting plane
+    glm::vec3 hit;
+    if (reach > 1e-6f &&
+        RayCastWorldRay(glm::vec3(x, baseY, z), glm::vec3(0.0f, 1.0f, 0.0f),
+                        reach + kOnPlaneTol, hit) && hit.y <= kOnPlaneTol)
+    {
+        fit.contactY = hit.y;
+        fit.onPart = true;
+    }
+    if (!fit.onPart || !autoEmbed || radius < 1e-6f) return fit;
+
+    // Same measurement as a gate mouth: the pin face as a disc of lines along
+    // +Y; the extension that lands every line inside the part.
+    std::vector<FeatureEmbed::BodyMesh> parts;
+    for (const SceneObject& obj : m_objects)
+        if (obj.cpuVerts.size() >= 9 && obj.cpuIndices.size() >= 3)
+            parts.push_back(FeatureEmbed::BodyMesh{ &obj.cpuVerts, &obj.cpuIndices,
+                                                    obj.BuildModelMatrix() });
+    FeatureEmbed::Params p;
+    p.maxExtension   = kAutoEmbedMaxMm;
+    p.margin         = kAutoEmbedMargin;
+    p.respectCeiling = false;
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const FeatureEmbed::Result r = FeatureEmbed::Analyze(glm::vec3(x, fit.contactY, z), up,
+        FeatureEmbed::DiscSamples(up, radius), parts, p);
+
+    const int reachable = r.embedded + r.gap;
+    fit.resolved = r.analysed && reachable > 0 && r.unreachable == 0 && !r.ceilingLimited;
+    fit.embed = fit.resolved ? r.extension : 0.0f;
+    fit.samples = r.samples;
+    fit.unreachable = r.unreachable;
+    fit.noPart = reachable == 0;
+    return fit;
+}
+
+void GLCanvas::RefitSiteEjectors(bool recordFlags)
+{
+    float radius = 1.5f;
+    bool  autoEmbed = true;
+    if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
+    {
+        radius = frame->GetEjectorDiameter() * 0.5f;
+        autoEmbed = frame->IsEjectorAutoEmbed();
+    }
+    for (int i = 0; i < (int)m_ejectors.size(); ++i)
+    {
+        EjectorFeature& ef = m_ejectors[(size_t)i];
+        if (!ef.siteAnchored) continue;
+        const EjectorPinFit fit = FitEjectorPin(ef.point.x, ef.point.z, ef.baseY, radius, autoEmbed);
+        ef.point.y = fit.contactY;
+        ef.embedExtension = fit.embed;
+        if (!recordFlags || fit.resolved) continue;
+
+        EmbedFlag f;
+        f.isEjector   = true;
+        f.index       = i;
+        f.samples     = fit.samples;
+        f.unreachable = fit.unreachable;
+        f.noPart      = fit.noPart;
+        f.limit       = kAutoEmbedMaxMm;
+        m_lastEmbedFlags.push_back(f);
+        m_lastEmbedFlagMeshes.push_back(EmbedFlagSphere(ef.point, radius * 1.6f + 1.0f));
+    }
+}
+
+bool GLCanvas::EjectorPinSpan(const EjectorFeature& ef, float cardLength,
+                              glm::vec3& top, float& length)
+{
+    if (ef.siteAnchored)
+    {
+        top = glm::vec3(ef.point.x, ef.point.y + ef.embedExtension, ef.point.z);
+        length = top.y - ef.baseY;
+    }
+    else
+    {
+        top = ef.point;
+        length = cardLength;
+    }
+    return length > 1e-4f;
+}
+
+float GLCanvas::EjectorPlaneY() const
+{
+    const EjectionSystem* ej = nullptr;
+    float cardLength = 25.0f;
+    if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(const_cast<GLCanvas*>(this))))
+    {
+        ej = frame->GetMachineEjection();
+        cardLength = frame->GetEjectorLength();
+    }
+    if (ej && ej->PlaneY()) return (float)*ej->PlaneY();
+    return -cardLength;   // offset unset: the card's Length below the parting plane
 }
 
 // ---------------------------------------------------------------------------
@@ -5741,7 +5922,7 @@ bool GLCanvas::GenerateMould()
             ejectorRadius = frame->GetEjectorDiameter() * 0.5f;
             ejectorLen = frame->GetEjectorLength();
         }
-        if (!m_ejectors.empty() && ejectorRadius > 1e-6f && ejectorLen > 1e-6f)
+        if (!m_ejectors.empty() && ejectorRadius > 1e-6f)
         {
             for (int ei = 0; ei < (int)m_ejectors.size(); ++ei)
             {
@@ -5751,16 +5932,20 @@ bool GLCanvas::GenerateMould()
                     std::to_string((int)m_ejectors.size()) + "...");
 
                 static constexpr float kCutEps = 0.1f;
-                const glm::vec3 epPt = m_ejectors[ei].point;
+                // The pin's top + length (a machine-site pin runs from its
+                // ejector plane up to the part, embedded; see EjectorPinSpan).
+                glm::vec3 epPt;
+                float     pinLen = 0.0f;
+                if (!EjectorPinSpan(m_ejectors[ei], ejectorLen, epPt, pinLen)) continue;
                 // Origin lifted by kCutEps in +Y so the cylinder protrudes
-                // above the snap point; total length includes that overrun
-                // plus an equal amount past the bottom.
+                // above the top; total length includes that overrun plus an
+                // equal amount past the bottom.
                 const gp_Ax2 ejAx(
                     gp_Pnt(epPt.x, epPt.y + kCutEps, epPt.z),
                     gp_Dir(0.0, -1.0, 0.0)
                 );
                 BRepPrimAPI_MakeCylinder ejCyl(ejAx, ejectorRadius,
-                    ejectorLen + 2.0f * kCutEps);
+                    pinLen + 2.0f * kCutEps);
                 ejCyl.Build();
                 if (!ejCyl.IsDone() || ejCyl.Shape().IsNull()) continue;
 
@@ -7351,14 +7536,16 @@ bool GLCanvas::BuildCastShotModel(TopoDS_Shape& out)
             ejectorRadius = frame->GetEjectorDiameter() * 0.5f;
             ejectorLength = frame->GetEjectorLength();
         }
-        if (ejectorRadius > 1e-4f && ejectorLength > 1e-4f)
+        if (ejectorRadius > 1e-4f)
         {
             for (const EjectorFeature& ef : m_ejectors)
             {
-                const glm::vec3 start = ef.point;
+                glm::vec3 start;
+                float     pinLen = 0.0f;
+                if (!EjectorPinSpan(ef, ejectorLength, start, pinLen)) continue;
                 gp_Ax2 ax(gp_Pnt(start.x, start.y, start.z),
                           gp_Dir(0.0, -1.0, 0.0));
-                BRepPrimAPI_MakeCylinder cyl(ax, ejectorRadius, ejectorLength);
+                BRepPrimAPI_MakeCylinder cyl(ax, ejectorRadius, pinLen);
                 cyl.Build();
                 if (cyl.IsDone() && !cyl.Shape().IsNull())
                     pieces.push_back(cyl.Shape());
@@ -7623,13 +7810,15 @@ bool GLCanvas::BuildMeshCastShotModel(MeshBoolean::Mesh& out)
             ejectorRadius = frame->GetEjectorDiameter() * 0.5f;
             ejectorLength = frame->GetEjectorLength();
         }
-        if (ejectorRadius > 1e-4f && ejectorLength > 1e-4f)
+        if (ejectorRadius > 1e-4f)
         {
             for (const EjectorFeature& ef : m_ejectors)
             {
-                const glm::vec3 s = ef.point;
+                glm::vec3 s;
+                float     pinLen = 0.0f;
+                if (!EjectorPinSpan(ef, ejectorLength, s, pinLen)) continue;
                 gp_Ax2 ax(gp_Pnt(s.x, s.y, s.z), gp_Dir(0.0, -1.0, 0.0));
-                BRepPrimAPI_MakeCylinder cyl(ax, ejectorRadius, ejectorLength);
+                BRepPrimAPI_MakeCylinder cyl(ax, ejectorRadius, pinLen);
                 cyl.Build();
                 if (!cyl.IsDone() || cyl.Shape().IsNull()) continue;
                 FileImporter::MeshData md;
@@ -8916,6 +9105,17 @@ bool GLCanvas::RayCastEjectorGridSnap(int mouseX, int mouseY, glm::vec3& outPos)
     if (!RayCastToPartingPlane(mouseX, mouseY, plane)) return false;
 
     const glm::vec2 s = SnapToGrid(glm::vec2(plane.x, plane.z));
+    return EjectorTipAt(s.x, s.y, outPos);
+}
+
+// ---------------------------------------------------------------------------
+// EjectorTipAt — the Y half of the grid snap, for any XZ (a grid point or a
+// machine ejector site): a runner / sub-runner path the point falls on, else
+// the part underside above it. See RayCastEjectorGridSnap.
+// ---------------------------------------------------------------------------
+bool GLCanvas::EjectorTipAt(float x, float z, glm::vec3& outPos)
+{
+    const glm::vec2 s(x, z);
     const glm::vec3 gridPt(s.x, 0.0f, s.y);
 
     // Tolerance for "falls on the path" is the channel's own radius, so the
@@ -9001,6 +9201,170 @@ bool GLCanvas::RayCastEjectorGridSnap(int mouseX, int mouseY, glm::vec3& outPos)
 
     outPos = glm::vec3(s.x, hit.y, s.y);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Machine ejector sites — see EjectorSite in GLCanvas.h.
+// ---------------------------------------------------------------------------
+void GLCanvas::UpdateEjectorSites()
+{
+    if (!m_ejectorSitesDirty) return;
+    m_ejectorSitesDirty = false;
+    m_ejectorSites.clear();
+
+    const EjectionSystem* ej = nullptr;
+    if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
+        ej = frame->GetMachineEjection();
+    if (!ej || ej->pinLocations.empty()) return;   // no discrete sites: free placement
+
+    // The pins rise from the ejector plane (half B side) until they meet a
+    // part or the parting plane; Auto-embed then seats the face (the card's
+    // diameter and checkbox as they are now — re-fitted when the pin is
+    // placed and again at Generate).
+    const float planeY = EjectorPlaneY();
+    float radius = 1.5f;
+    bool  autoEmbed = true;
+    if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
+    {
+        radius = frame->GetEjectorDiameter() * 0.5f;
+        autoEmbed = frame->IsEjectorAutoEmbed();
+    }
+    m_ejectorSites.reserve(ej->pinLocations.size());
+    for (const EjectionSystem::PinLocation& p : ej->pinLocations)
+    {
+        EjectorSite site;
+        site.base = glm::vec3((float)p.x, planeY, (float)p.z);
+        const EjectorPinFit fit = FitEjectorPin(site.base.x, site.base.z, planeY, radius, autoEmbed);
+        site.contact = glm::vec3(site.base.x, fit.contactY, site.base.z);
+        site.top = site.contact + glm::vec3(0.0f, fit.embed, 0.0f);
+        site.onPart = fit.onPart;
+        m_ejectorSites.push_back(site);
+    }
+}
+
+bool GLCanvas::EjectorSiteOccupied(const EjectorSite& s, int ignore) const
+{
+    constexpr float kSameSite = 1e-3f;   // mm: a placed tip keeps its site's exact XZ
+    for (int i = 0; i < (int)m_ejectors.size(); ++i)
+    {
+        if (i == ignore) continue;
+        const glm::vec3& p = m_ejectors[(size_t)i].point;
+        if (std::abs(p.x - s.base.x) < kSameSite && std::abs(p.z - s.base.z) < kSameSite)
+            return true;
+    }
+    return false;
+}
+
+bool GLCanvas::PickEjectorSite(int mouseX, int mouseY, int ignore, int& outSite)
+{
+    UpdateEjectorSites();
+    outSite = -1;
+    if (m_ejectorSites.empty()) return false;
+
+    // Screen-space nearest, like RayCastEjectorSnap (same camera setup).
+    const wxSize sz = GetClientSize();
+    const int    w = std::max(1, sz.x);
+    const int    h = std::max(1, sz.y);
+    m_camera.SetAspect(float(w) / float(h));
+    const glm::mat4 viewProj = m_camera.Projection() * m_camera.View();
+    const glm::vec2 cursorPx{ float(mouseX), float(mouseY) };
+
+    float best = std::numeric_limits<float>::max();
+    for (int i = 0; i < (int)m_ejectorSites.size(); ++i)
+    {
+        const EjectorSite& s = m_ejectorSites[(size_t)i];
+        if (EjectorSiteOccupied(s, ignore)) continue;   // every other dot can take a pin
+        const glm::vec4 clip = viewProj * glm::vec4(s.base, 1.0f);
+        if (clip.w <= 1e-6f) continue;   // behind the camera
+        const glm::vec2 px{ (clip.x / clip.w * 0.5f + 0.5f) * float(w),
+                            (1.0f - (clip.y / clip.w * 0.5f + 0.5f)) * float(h) };
+        const float d = glm::length(px - cursorPx);
+        if (d < best) { best = d; outSite = i; }
+    }
+    return outSite >= 0;
+}
+
+void GLCanvas::DrawEjectorSites(const glm::mat4& view, const glm::mat4& proj, const glm::vec3& camPos)
+{
+    if (m_ejectorSites.empty() || !m_program || !m_sphereVAO || m_sphereIndexCount <= 0) return;
+
+    // On top of everything: the ejector plane sits inside / under the mould,
+    // where the parts would otherwise hide it. The guide line draws with depth
+    // testing off; the dots keep it (so each sphere's front hides its own back
+    // — face culling isn't on) but are squeezed into the front sliver of the
+    // depth range, which puts them in front of the whole scene.
+    const GLboolean depthWas = glIsEnabled(GL_DEPTH_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Guide line from the hovered site up to the pin tip it would place.
+    if (m_ejectorGhostSite >= 0 && m_ejectorGhostSite < (int)m_ejectorSites.size() && m_lineProgram)
+    {
+        const EjectorSite& s = m_ejectorSites[(size_t)m_ejectorGhostSite];
+        const glm::vec3 seg[2] = { s.base, s.top };
+        if (m_ejectorSiteLineVAO == 0) glGenVertexArrays(1, &m_ejectorSiteLineVAO);
+        if (m_ejectorSiteLineVBO == 0) glGenBuffers(1, &m_ejectorSiteLineVBO);
+        glBindVertexArray(m_ejectorSiteLineVAO);
+        glBindBuffer(GL_ARRAY_BUFFER, m_ejectorSiteLineVBO);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(seg), seg, GL_DYNAMIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * (GLsizei)sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+
+        const glm::mat4 VP = proj * view;
+        const glm::vec4 lineColor(0.55f, 0.90f, 1.0f, 0.85f);
+        UseLineProgram(1.5f);
+        glUniformMatrix4fv(m_line_uVP, 1, GL_FALSE, &VP[0][0]);
+        glUniform4fv(m_line_uColor, 1, &lineColor[0]);
+        glDrawArrays(GL_LINES, 0, 2);
+        glLineWidth(1.0f);
+        glBindVertexArray(0);
+    }
+
+    // The dots: small marker spheres on the ejector plane.
+    glEnable(GL_DEPTH_TEST);
+    glDepthRange(0.0, 0.001);
+    glUseProgram(m_program);
+    ApplyLitLighting(view, camPos);
+    glUniform1f(glGetUniformLocation(m_program, "uAmbient"), 0.55f);
+    glUniform1f(glGetUniformLocation(m_program, "uDiffuse"), 0.60f);
+    glUniform1f(glGetUniformLocation(m_program, "uSpecular"), 0.30f);
+    glUniform1f(glGetUniformLocation(m_program, "uShininess"), 32.0f);
+    glUniformMatrix4fv(glGetUniformLocation(m_program, "uView"), 1, GL_FALSE, &view[0][0]);
+    glUniformMatrix4fv(glGetUniformLocation(m_program, "uProj"), 1, GL_FALSE, &proj[0][0]);
+    glBindVertexArray(m_sphereVAO);
+
+    const int ignore = (m_transformMode == TransformMode::EditEjector) ? m_editFeatureIndex : -1;
+    auto dot = [&](const glm::vec3& at, const glm::vec3& color, float alpha, float scale)
+    {
+        glUniform3fv(glGetUniformLocation(m_program, "uBaseColor"), 1, &color[0]);
+        glUniform1f(glGetUniformLocation(m_program, "uAlpha"), alpha);
+        glm::mat4 model = glm::translate(glm::mat4(1.0f), at);
+        model = glm::scale(model, glm::vec3(kVentMarkerRadius * scale));
+        glUniformMatrix4fv(glGetUniformLocation(m_program, "uModel"), 1, GL_FALSE, &model[0][0]);
+        glDrawElements(GL_TRIANGLES, m_sphereIndexCount, GL_UNSIGNED_INT, 0);
+    };
+    for (int i = 0; i < (int)m_ejectorSites.size(); ++i)
+    {
+        const EjectorSite& s = m_ejectorSites[(size_t)i];
+        if (i == m_ejectorGhostSite)
+            continue;                                                           // drawn last, on top
+        if (EjectorSiteOccupied(s, ignore))
+            dot(s.base, glm::vec3(0.20f, 0.85f, 0.95f), 0.95f, 0.70f);          // has a pin: marker cyan
+        else if (!s.onPart)
+            dot(s.base, glm::vec3(0.55f, 0.62f, 0.72f), 0.80f, 0.60f);          // reaches only the parting plane: grey
+        else
+            dot(s.base, glm::vec3(0.75f, 0.95f, 1.00f), 0.85f, 0.70f);          // free, under a part: pale cyan
+    }
+    if (m_ejectorGhostSite >= 0 && m_ejectorGhostSite < (int)m_ejectorSites.size())
+        dot(m_ejectorSites[(size_t)m_ejectorGhostSite].base, glm::vec3(1.0f), 1.0f, 1.05f);  // snapped: white
+
+    glBindVertexArray(0);
+    glUseProgram(0);
+    glDepthRange(0.0, 1.0);
+    glDisable(GL_BLEND);
+    if (depthWas) glEnable(GL_DEPTH_TEST);
+    else          glDisable(GL_DEPTH_TEST);
 }
 
 // ---------------------------------------------------------------------------
@@ -11616,6 +11980,8 @@ void GLCanvas::DestroyGL()
     if (m_shotDebug.vao) { glDeleteVertexArrays(1, &m_shotDebug.vao); m_shotDebug.vao = 0; }
     if (m_debugRayVbo) { glDeleteBuffers(1, &m_debugRayVbo);          m_debugRayVbo = 0; }
     if (m_debugRayVao) { glDeleteVertexArrays(1, &m_debugRayVao);     m_debugRayVao = 0; }
+    if (m_ejectorSiteLineVBO) { glDeleteBuffers(1, &m_ejectorSiteLineVBO);      m_ejectorSiteLineVBO = 0; }
+    if (m_ejectorSiteLineVAO) { glDeleteVertexArrays(1, &m_ejectorSiteLineVAO); m_ejectorSiteLineVAO = 0; }
     if (m_debugContactVbo) { glDeleteBuffers(1, &m_debugContactVbo);      m_debugContactVbo = 0; }
     if (m_debugContactVao) { glDeleteVertexArrays(1, &m_debugContactVao); m_debugContactVao = 0; }
     DestroyDebugOverlayGL();
@@ -13165,11 +13531,34 @@ void GLCanvas::OnPaint(wxPaintEvent&)
             // exactly like placing a new ejector. RebuildEjectorSolids
             // reconstructs the cylinder from the new point + current UI
             // dimensions, mirroring the EditGate convention.
-            glm::vec3 hitPos;
-            if (RayCastEjectorSnap(m_editMousePos.x, m_editMousePos.y, hitPos))
+            // With machine pin locations, it moves between free sites instead
+            // (its own site counts as free).
+            UpdateEjectorSites();
+            EjectorFeature& ef = m_ejectors[m_editFeatureIndex];
+            if (!m_ejectorSites.empty())
             {
-                m_ejectors[m_editFeatureIndex].point = hitPos;
-                RebuildEjectorSolids();
+                int site = -1;
+                if (PickEjectorSite(m_editMousePos.x, m_editMousePos.y, m_editFeatureIndex, site))
+                {
+                    const EjectorSite& s = m_ejectorSites[(size_t)site];
+                    ef.point = s.contact;
+                    ef.siteAnchored = true;
+                    ef.baseY = s.base.y;
+                    RebuildEjectorSolids();
+                }
+            }
+            else
+            {
+                // Free re-snap; a machine-site pin dragged after its machine's
+                // sites are gone becomes a free pin.
+                glm::vec3 hitPos(0.0f);
+                if (RayCastEjectorSnap(m_editMousePos.x, m_editMousePos.y, hitPos))
+                {
+                    ef.point = hitPos;
+                    ef.siteAnchored = false;
+                    ef.embedExtension = 0.0f;
+                    RebuildEjectorSolids();
+                }
             }
         }
         else if (m_transformMode == TransformMode::EditIndexer &&
@@ -13569,15 +13958,35 @@ void GLCanvas::OnPaint(wxPaintEvent&)
     // (RayCastEjectorSnap) instead of the parting-line snap. The ghost
     // tracks whichever candidate currently wins (sprue parting pt / runner
     // segment / gate segment / object face).
+    if (m_transformMode == TransformMode::PlaceEjector ||
+        m_transformMode == TransformMode::EditEjector)
+        UpdateEjectorSites();
     if (m_transformMode == TransformMode::PlaceEjector)
     {
-        glm::vec3 hitPos;
-        // Ctrl = grid snap (live key state — this runs in the paint pass).
-        m_ejectorGhostActive = wxGetKeyState(WXK_CONTROL)
-            ? RayCastEjectorGridSnap(m_ejectorGhostMousePos.x,
-                m_ejectorGhostMousePos.y, hitPos)
-            : RayCastEjectorSnap(m_ejectorGhostMousePos.x,
-                m_ejectorGhostMousePos.y, hitPos);
+        glm::vec3 hitPos(0.0f);
+        m_ejectorGhostSite = -1;
+        if (!m_ejectorSites.empty())
+        {
+            // The machine lists discrete pin locations: the ghost sits on the
+            // tip of the site nearest the cursor (Ctrl grid snap doesn't apply).
+            int site = -1;
+            m_ejectorGhostActive = PickEjectorSite(m_ejectorGhostMousePos.x,
+                m_ejectorGhostMousePos.y, -1, site);
+            if (m_ejectorGhostActive)
+            {
+                hitPos = m_ejectorSites[(size_t)site].contact;
+                m_ejectorGhostSite = site;
+            }
+        }
+        else
+        {
+            // Ctrl = grid snap (live key state — this runs in the paint pass).
+            m_ejectorGhostActive = wxGetKeyState(WXK_CONTROL)
+                ? RayCastEjectorGridSnap(m_ejectorGhostMousePos.x,
+                    m_ejectorGhostMousePos.y, hitPos)
+                : RayCastEjectorSnap(m_ejectorGhostMousePos.x,
+                    m_ejectorGhostMousePos.y, hitPos);
+        }
         m_ejectorGhostPos = hitPos;
     }
     if (m_program && m_sphereVAO && m_sphereIndexCount > 0 &&
@@ -13660,6 +14069,11 @@ void GLCanvas::OnPaint(wxPaintEvent&)
         glBindVertexArray(0);
         glUseProgram(0);
     }
+
+    // ---- Machine ejector sites (dots on the ejector plane) -------------------
+    if (m_transformMode == TransformMode::PlaceEjector ||
+        m_transformMode == TransformMode::EditEjector)
+        DrawEjectorSites(view, proj, camPos);
 
     // ---- Indexer point markers (magenta spheres) ----------------------------
     // Mirrors the ejector marker block exactly, but with a plain plane pick
@@ -15031,15 +15445,32 @@ void GLCanvas::OnMouse(wxMouseEvent& evt)
             // silently if none are in range — matching the other Place*
             // modes' behaviour for an out-of-bounds click.
             const wxPoint p = evt.GetPosition();
-            glm::vec3 hitPos;
-            // Ctrl = grid snap: XZ to the nearest grid point, Y from the shell.
-            const bool hit = evt.ControlDown()
-                ? RayCastEjectorGridSnap(p.x, p.y, hitPos)
-                : RayCastEjectorSnap(p.x, p.y, hitPos);
+            glm::vec3 hitPos(0.0f);
+            bool hit = false;
+            int  site = -1;
+            UpdateEjectorSites();
+            if (!m_ejectorSites.empty())
+            {
+                // Machine pin locations: the nearest free site.
+                hit = PickEjectorSite(p.x, p.y, -1, site);
+                if (hit) hitPos = m_ejectorSites[(size_t)site].contact;
+            }
+            else
+            {
+                // Ctrl = grid snap: XZ to the nearest grid point, Y from the shell.
+                hit = evt.ControlDown()
+                    ? RayCastEjectorGridSnap(p.x, p.y, hitPos)
+                    : RayCastEjectorSnap(p.x, p.y, hitPos);
+            }
             if (hit)
             {
                 EjectorFeature ef;
                 ef.point = hitPos;
+                if (site >= 0)
+                {
+                    ef.siteAnchored = true;   // rises from the ejector plane
+                    ef.baseY = m_ejectorSites[(size_t)site].base.y;
+                }
                 m_ejectors.push_back(std::move(ef));
                 // Rebuild every ejector's cylinder. Cheap with the small
                 // counts we deal with here, and matches the all-at-once
@@ -16976,13 +17407,15 @@ void GLCanvas::RestoreVentComplex(const glm::vec3& pos, const glm::vec3& normal,
     m_vents.push_back(std::move(vi));
 }
 
-void GLCanvas::RestoreEjector(const glm::vec3& point)
+void GLCanvas::RestoreEjector(const glm::vec3& point, bool siteAnchored, float baseY)
 {
     // Programmatic placement during project load. Mirrors RestoreGate /
     // RestoreVent — no rebuild here; the caller batches a single
-    // RebuildAllFeatures() at the end of the load.
+    // RebuildAllFeatures() at the end of the load (which re-fits site pins).
     EjectorFeature ef;
     ef.point = point;
+    ef.siteAnchored = siteAnchored;
+    ef.baseY = baseY;
     m_ejectors.push_back(std::move(ef));
 }
 

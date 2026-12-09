@@ -3,6 +3,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "FixtureFile.h"
+#include "MachineFile.h"   // MachineConfiguration: the project's machine ([machine])
 
 // ---------------------------------------------------------------------------
 // ProjectData — everything needed to fully restore a saved session.
@@ -121,6 +122,10 @@ struct ProjectVentData
 struct ProjectEjectorData
 {
     glm::vec3 point{ 0.0f };
+    // A pin on a machine pin location rises from its ejector plane (baseY) to
+    // `point` (see EjectorFeature). Written only when set; absent = a free pin.
+    bool  siteAnchored = false;
+    float baseY = 0.0f;
 };
 
 // Indexers (Aug 2026) carry only a world-space point, always on y=0 — no
@@ -198,6 +203,7 @@ struct ProjectParameters
     // files without the keys load with the feature enabled.
     bool  ventAutoEmbed = true;
     bool  gateAutoEmbed = true;
+    bool  ejectorAutoEmbed = true;
     float subRunnerDiameter = 5.0f;
 
     float ejectorDiameter = 3.0f;
@@ -238,6 +244,14 @@ struct ProjectData
     std::vector<ProjectEjectorData> ejectors;
     std::vector<ProjectIndexerData> indexers;
     std::vector<ProjectInsertData>  inserts;
+
+    // The machine the project was set up for (v8+, [machine] section). Its
+    // .mach file is the source of truth on load (machine.path, stored relative
+    // to the project); the rest is a snapshot of that file at save, used when
+    // the file can't be found (another computer, renamed). No section =
+    // hasMachine false: the project names no machine.
+    bool                 hasMachine = false;
+    MachineConfiguration machine;
 };
 
 // ---------------------------------------------------------------------------
