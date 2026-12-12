@@ -61,6 +61,15 @@ namespace
         btn->SetForegroundColour(Style::TextPrimary);
         btn->SetFont(DialogBtnFont());
     }
+
+    // Style a button as a destructive action — red, white label. Used for
+    // Delete Fixture.
+    void StyleDangerButton(RoundedButton* btn)
+    {
+        btn->SetBackgroundColour(Style::BtnDanger);
+        btn->SetForegroundColour(*wxWHITE);
+        btn->SetFont(DialogBtnFont());
+    }
 }
 
 StartupDialog::StartupDialog(wxWindow* parent, const MachineConfiguration* machine)
@@ -274,6 +283,12 @@ StartupDialog::StartupDialog(wxWindow* parent, const MachineConfiguration* machi
         wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
     StylePrimaryButton(m_btnEdit);
     btnSizer->Add(m_btnEdit, 0, wxLEFT, 8);
+
+    // Remove the selected fixture's file (library fixtures only).
+    m_btnDelete = new RoundedButton(contentPanel, ID_DeleteFixture, "Delete Fixture",
+        wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
+    StyleDangerButton(m_btnDelete);
+    btnSizer->Add(m_btnDelete, 0, wxLEFT, 8);
     btnSizer->AddStretchSpacer();
 
     auto* btnCancel = new RoundedButton(contentPanel, ID_Cancel, "Cancel",
@@ -294,6 +309,7 @@ StartupDialog::StartupDialog(wxWindow* parent, const MachineConfiguration* machi
 
     Bind(wxEVT_BUTTON, &StartupDialog::OnNewFixture, this, ID_NewFixture);
     Bind(wxEVT_BUTTON, &StartupDialog::OnEditFixture, this, ID_EditFixture);
+    Bind(wxEVT_BUTTON, &StartupDialog::OnDeleteFixture, this, ID_DeleteFixture);
     UpdateEditButton();
     Bind(wxEVT_BUTTON, &StartupDialog::OnOK, this, wxID_OK);
     // Cancel uses a private ID (rather than wxID_CANCEL) so that the
@@ -580,23 +596,64 @@ void StartupDialog::OnNewFixture(wxCommandEvent&)
     editor->Show();
 }
 
+bool StartupDialog::HasSavedFixture() const
+{
+    return m_fixture.kind == FixtureKind::Library && m_fixture.IsValid() &&
+           !m_fixture.fixturePath.empty();
+}
+
 void StartupDialog::UpdateEditButton()
 {
-    if (!m_btnEdit) return;
-    const bool editable = m_fixture.kind == FixtureKind::Library && m_fixture.IsValid() &&
-                          !m_fixture.fixturePath.empty();
+    const bool saved = HasSavedFixture();
     // Visually disabled (not Disable()) so the tooltip still explains why.
-    m_btnEdit->SetVisuallyDisabled(!editable);
-    m_btnEdit->SetToolTip(editable
-        ? wxString("Open this fixture in the Fixture Editor to keep working on it")
-        : wxString("Select a saved fixture to edit (the built-in boxes are set up "
-                   "when you select them)"));
+    if (m_btnEdit)
+    {
+        m_btnEdit->SetVisuallyDisabled(!saved);
+        m_btnEdit->SetToolTip(saved
+            ? wxString("Open this fixture in the Fixture Editor to keep working on it")
+            : wxString("Select a saved fixture to edit (the built-in boxes are set up "
+                       "when you select them)"));
+    }
+    if (m_btnDelete)
+    {
+        m_btnDelete->SetVisuallyDisabled(!saved);
+        m_btnDelete->SetToolTip(saved
+            ? wxString("Delete this fixture's file from the fixture library")
+            : wxString("Select a saved fixture to delete (the built-in boxes can't be deleted)"));
+    }
+}
+
+void StartupDialog::OnDeleteFixture(wxCommandEvent&)
+{
+    if (!HasSavedFixture()) return;   // button reads disabled; nothing to delete
+
+    const fs::path file(m_fixture.fixturePath);
+    const wxString name = AppPaths::ToWx(file.stem());
+    if (wxMessageBox("Delete the fixture \"" + name + "\"?\n\n"
+                     "This permanently removes " + AppPaths::ToWx(file.filename()) +
+                     " from the fixture library. The mould-half files it uses are not deleted.",
+                     "Delete Fixture", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES)
+        return;
+
+    // Already gone (deleted outside the app) counts as done: the rescan drops it.
+    std::error_code ec;
+    fs::remove(file, ec);
+    if (ec)
+    {
+        wxMessageBox("Couldn't delete " + AppPaths::ToWx(file.filename()) + ":\n" +
+                         wxString(ec.message()),
+                     "Delete Fixture", wxOK | wxICON_ERROR, this);
+        return;
+    }
+
+    m_fixture = FixtureDefinition{};
+    ScanFixturesFolder();
+    RefreshPreview();   // nothing selected now: blank card, Edit / Delete read disabled
 }
 
 void StartupDialog::OnEditFixture(wxCommandEvent&)
 {
-    if (!(m_fixture.kind == FixtureKind::Library && m_fixture.IsValid() &&
-          !m_fixture.fixturePath.empty()))
+    if (!HasSavedFixture())
         return;   // button reads disabled; nothing to edit
 
     // Re-read the file so the editor gets what's on disk now.

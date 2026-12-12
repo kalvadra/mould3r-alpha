@@ -3,10 +3,11 @@
 // MachineDialogs.h — Machine > Select Machine... and Configure Machine...
 //
 //   MachineSelectDialog   the machine counterpart of the fixture picker
-//                         (StartupDialog): the saved configurations
-//                         (Machines/Configurations/*.mach) with the injection
-//                         unit, clamp and ejection each uses, a preview card,
-//                         and New Machine... / Cancel / Select.
+//                         (StartupDialog): a "No machine" row, then the saved
+//                         configurations (Machines/Configurations/*.mach)
+//                         with the injection unit, clamp and ejection each
+//                         uses, a preview card, and New Machine... /
+//                         Edit Machine... / Delete Machine / Cancel / Select.
 //   MachineConfigDialog   a machine's three parts — Injection Unit, Clamp,
 //                         Ejection — picked from their libraries, plus its
 //                         name and its recommended fixtures (ticked from the
@@ -33,6 +34,8 @@
 
 #include "FixtureFile.h"
 #include "MachineFile.h"
+
+class RoundedButton;
 
 // A .fixture file in the fixture library (AppPaths::Fixtures(), subfolders
 // included), as the machine dialogs and the fixture picker list it.
@@ -240,34 +243,63 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Select Machine: the saved configurations.
+// Select Machine: "No machine", then the saved configurations.
+//
+// The "No machine" row always leads the list (whatever the filter and sort);
+// choosing it ends the dialog with ChoseNoMachine() true, and the caller
+// clears the loaded machine. Edit Machine... and Delete Machine act on the
+// selected saved machine (they read disabled on "No machine" / nothing).
+// Delete removes the .mach file only; its part files stay in their
+// libraries. Edits and deletes take effect on disk straight away, so they
+// stand whichever button closes the dialog: check WasDeleted afterwards.
 // ---------------------------------------------------------------------------
 class MachineSelectDialog : public FramelessMachineDialog
 {
 public:
-    // `currentPath`: the machine to pre-select (empty = none).
-    MachineSelectDialog(wxWindow* parent, const std::string& currentPath);
+    // `currentPath`: the loaded machine's file, pre-selected (empty = none).
+    // `noneLoaded`: no machine is loaded, so pre-select the "No machine" row.
+    MachineSelectDialog(wxWindow* parent, const std::string& currentPath, bool noneLoaded = false);
 
-    // The chosen configuration once ShowModal returned wxID_OK.
+    // Once ShowModal returned wxID_OK: either "No machine" was chosen, or the
+    // chosen configuration.
+    bool ChoseNoMachine() const { return m_chosenNone; }
     const MachineConfiguration& GetConfiguration() const { return m_chosen; }
+
+    // Was the machine file `path` deleted while the dialog was open?
+    bool WasDeleted(const std::string& path) const;
 
 private:
     enum Sort { kSortName, kSortManufacturer };   // the sidebar's Sort by choices
 
-    void ScanConfigurations(const std::string& selectPath);
+    // m_visible entry for the "No machine" row, and m_row while it's selected.
+    static constexpr size_t kNoMachineEntry = static_cast<size_t>(-1);
+    static constexpr long   kRowNoMachine   = -2;
+
+    // Re-read the configurations; select `selectPath`'s machine, else the
+    // "No machine" row when `selectNone`, else nothing.
+    void ScanConfigurations(const std::string& selectPath, bool selectNone = false);
     void Populate();          // list rows from m_configs, the filter and the sort
     void Select(long row);    // a list row (-1 = none)
     void RefreshPreview();
+    void UpdateButtons();     // Edit / Delete need a saved machine selected
     void OnNewMachine(wxCommandEvent&);
+    void OnEditMachine(wxCommandEvent&);
+    void OnDeleteMachine(wxCommandEvent&);
     void Accept();
 
     MachineLibraries                  m_libs;
     std::vector<MachineConfiguration> m_configs;   // every saved machine, by name
-    std::vector<size_t>               m_visible;   // per list row: index into m_configs
+    std::vector<size_t>               m_visible;   // per list row: index into m_configs, or kNoMachineEntry
     MachineConfiguration              m_chosen;
-    long                              m_row = -1;  // selected machine: index into m_configs
+    bool                              m_chosenNone = false;
+    // Selected: index into m_configs, kRowNoMachine, or -1 for nothing.
+    long                              m_row = -1;
+    std::string                       m_loadedPath;  // currentPath, for the delete warning
+    std::vector<std::string>          m_deleted;     // machine files deleted here
 
     LibraryFilterPanel* m_filter = nullptr;
+    RoundedButton* m_btnEdit = nullptr;
+    RoundedButton* m_btnDelete = nullptr;
     wxListCtrl*   m_list = nullptr;
     wxStaticText* m_lblMaker = nullptr;
     wxStaticText* m_lblDescription = nullptr;

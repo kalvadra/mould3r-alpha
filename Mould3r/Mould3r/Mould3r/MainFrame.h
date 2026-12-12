@@ -269,9 +269,15 @@ private:
     // Machine menu. Select opens MachineSelectDialog (the saved machines,
     // Machines/Configurations/*.mach); Configure opens MachineConfigDialog on
     // the loaded machine, or on a new one when none is loaded. Both end in
-    // LoadMachine.
+    // LoadMachine — or, for Select's "No machine" row (or deleting the loaded
+    // machine there), in ClearMachine.
     void OnSelectMachine(wxCommandEvent&);
     void OnConfigureMachine(wxCommandEvent&);
+
+    // Unload the machine: no parts, no limits (GetMachine* return null), the
+    // ribbon reads "No machine loaded", and the next session starts without
+    // one. The canvas re-derives anything it took from the machine.
+    void ClearMachine();
 
     // Make `fixture` the scene's fixture: remember it, swap the fixture bodies,
     // injection points and per-feature defaults, and reset the mould state.

@@ -43,6 +43,7 @@ namespace Style
 
 	inline const wxColour BtnGenerate(0x26, 0xAB, 0x36);   // "Generate Mould" green
 	inline const wxColour BtnGenerateHover(0x07, 0x89, 0x17);   // "Generate Mould" green on hover
+	inline const wxColour BtnDanger(0xD0, 0x46, 0x46);   // destructive actions (Delete Fixture / Delete Machine); the FAIL red
 
 	// ---- Text ------------------------------------------------------------------
 	inline const wxColour TextPrimary(0xFF, 0xFF, 0xFF);   // primary text / labels

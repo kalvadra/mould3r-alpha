@@ -91,8 +91,9 @@ public:
         ProgressCallback   progress = {});
 
     // The fixture's manufacturer (UTF-8, may be empty), from
-    // CreateFixtureDialog; written into the .fixture on Generate Fixture.
-    void SetManufacturer(const std::string& manufacturer) { m_manufacturer = manufacturer; }
+    // CreateFixtureDialog: fills the ribbon's Manufacturer field, which the
+    // user can change; Save Fixture writes what the field holds.
+    void SetManufacturer(const std::string& manufacturer);
 
     // Reopen a saved library fixture to keep working on it (Select Fixture's
     // "Edit Fixture..."). Loads both halves (via SetInitialFixture, so the
@@ -257,7 +258,8 @@ private:
     std::string m_fixtureName;
 
     // Manufacturer from CreateFixtureDialog (see SetManufacturer), or the
-    // reopened fixture's (LoadFixtureForEditing).
+    // reopened fixture's (LoadFixtureForEditing). Mirrors m_manufacturerCtrl
+    // until the ribbon exists; Save reads the field.
     std::string m_manufacturer;
 
     // The .fixture being edited (LoadFixtureForEditing); empty for a new
@@ -275,6 +277,7 @@ private:
     // parent-child hierarchy — no manual delete.
     wxTextCtrl* m_pathACtrl = nullptr;
     wxTextCtrl* m_pathBCtrl = nullptr;
+    wxTextCtrl* m_manufacturerCtrl = nullptr;   // ribbon "MANUFACTURER" field, after Half B
 
     // Per-half "Hide" checkboxes in the top ribbon. Held as members so
     // (a) the OnHideHalf handlers can read the checked state, and (b) the

@@ -1907,11 +1907,41 @@ const EjectionSystem* MainFrame::GetMachineEjection() const
 
 void MainFrame::OnSelectMachine(wxCommandEvent&)
 {
-    MachineSelectDialog dlg(this, m_hasMachine ? m_machine.path : std::string());
-    if (dlg.ShowModal() != wxID_OK) return;
+    MachineSelectDialog dlg(this, m_hasMachine ? m_machine.path : std::string(), !m_hasMachine);
+    const int rc = dlg.ShowModal();
+
+    // Deletes happen on disk inside the dialog, whichever button closed it:
+    // a deleted loaded machine is unloaded rather than kept as a phantom.
+    if (m_hasMachine && dlg.WasDeleted(m_machine.path))
+        ClearMachine();
+
+    if (rc != wxID_OK)
+    {
+        RefreshMachine();   // pick up an Edit Machine... of the loaded one now
+        return;
+    }
+    if (dlg.ChoseNoMachine())
+    {
+        if (m_hasMachine) ClearMachine();
+        return;
+    }
     const bool changed = IsMachineChange(dlg.GetConfiguration());
     LoadMachine(dlg.GetConfiguration(), /*interactive=*/true);
     if (changed) OfferRecommendedFixture();
+}
+
+void MainFrame::ClearMachine()
+{
+    m_hasMachine = false;
+    m_machine = MachineConfiguration{};
+    m_machineUnit.reset();
+    m_machineClamp.reset();
+    m_machineEjection.reset();
+    // Start-up skips a blank lastMachine, so the next session has none too.
+    AppConfig::SaveString("lastMachine", "");
+    UpdateMachineDisplay();
+    UpdateFixtureDisplay();   // drops the "recommended for" note
+    if (m_canvas) m_canvas->InvalidateEjectorSites();   // pin locations no longer constrained
 }
 
 void MainFrame::OnConfigureMachine(wxCommandEvent&)

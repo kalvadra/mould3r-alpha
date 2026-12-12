@@ -333,7 +333,8 @@ void FixtureEditor::BuildUI()
 wxWindow* FixtureEditor::BuildTopRibbon(wxWindow* parent)
 {
     // Layout (single horizontal sizer at the outer level):
-    //   [Cell A vertical]  [spacer]  [Cell B vertical]   [50px gap]   [Save Fixture]
+    //   [Cell A vertical]  [spacer]  [Cell B vertical]  [spacer]  [Manufacturer]
+    //   [100px gap]   [Save Fixture]
     //
     // Each cell stacks vertically:
     //   MOULD HALF A
@@ -424,6 +425,32 @@ wxWindow* FixtureEditor::BuildTopRibbon(wxWindow* parent)
     m_pathACtrl = buildCell(ID_FE_SelectModelA, ID_FE_HideA, "MOULD HALF A", m_hideACheck);
     pickerRow->AddSpacer(16);   // gap between the two cells
     m_pathBCtrl = buildCell(ID_FE_SelectModelB, ID_FE_HideB, "MOULD HALF B", m_hideBCheck);
+    pickerRow->AddSpacer(16);
+
+    // Manufacturer cell: same label-over-field shape as the half cells, but a
+    // fixed width (a maker's name is short; the paths get the slack). Saved
+    // into the .fixture's manufacturer key, which Select Fixture / Select
+    // Machine sort and filter by.
+    {
+        auto* cellCol = new wxBoxSizer(wxVERTICAL);
+        auto* lbl = new wxStaticText(ribbon, wxID_ANY, "MANUFACTURER");
+        lbl->SetForegroundColour(Style::TextPrimary);
+        lbl->SetFont(kLabelFont);
+        cellCol->Add(lbl, 0, wxBOTTOM | wxLEFT, 2);
+
+        m_manufacturerCtrl = new wxTextCtrl(ribbon, wxID_ANY,
+            wxString::FromUTF8(m_manufacturer.c_str()),
+            wxDefaultPosition, wxSize(180, 28), wxBORDER_NONE);
+        m_manufacturerCtrl->SetBackgroundColour(Style::InputBg);
+        m_manufacturerCtrl->SetForegroundColour(Style::TextPrimary);
+        m_manufacturerCtrl->SetFont(kFieldFont);
+        m_manufacturerCtrl->SetHint("Optional");
+        m_manufacturerCtrl->SetToolTip("Who makes this fixture. Optional; used to sort and "
+                                       "filter fixtures and to match them to machines.");
+        cellCol->Add(m_manufacturerCtrl, 0);
+
+        pickerRow->Add(cellCol, 0, wxALIGN_CENTER_VERTICAL);
+    }
 
     // Outer: pickerRow takes the bulk, fixed 100px gap, then Save Fixture
     // on the right. wxRIGHT dropped from pickerRow and wxLEFT from btnWrap
@@ -2017,6 +2044,14 @@ void FixtureEditor::OnSelectModelB(wxCommandEvent&)
 // before BuildCanvasArea — if Bind fired during construction for any
 // reason, the canvas pointer wouldn't be live yet.
 // ---------------------------------------------------------------------------
+void FixtureEditor::SetManufacturer(const std::string& manufacturer)
+{
+    m_manufacturer = manufacturer;
+    // ChangeValue, not SetValue: no wxEVT_TEXT for a programmatic fill.
+    if (m_manufacturerCtrl)
+        m_manufacturerCtrl->ChangeValue(wxString::FromUTF8(manufacturer.c_str()));
+}
+
 void FixtureEditor::OnHideHalfA(wxCommandEvent& evt)
 {
     if (m_canvas)
@@ -2152,6 +2187,8 @@ void FixtureEditor::OnGenerateFixture(wxCommandEvent&)
     def.modelAPath = m_modelAPath;
     def.modelBPath = m_modelBPath;
     def.fixturePath = outPath;
+    if (m_manufacturerCtrl)
+        m_manufacturer = std::string(m_manufacturerCtrl->GetValue().Strip(wxString::both).utf8_str());
     def.manufacturer = m_manufacturer;
 
     // Half transforms. The canvas internally calls these yawDeg / pitchDeg /
@@ -2358,7 +2395,7 @@ void FixtureEditor::LoadFixtureForEditing(const FixtureDefinition& def, Progress
     const std::string name = def.fixturePath.empty()
         ? std::string() : fs::path(def.fixturePath).stem().string();
     SetTitle(name.empty() ? wxString("Fixture Editor") : "Fixture Editor - " + wxString(name));
-    m_manufacturer = def.manufacturer;
+    SetManufacturer(def.manufacturer);
 
     // Halves first (the slow part, with progress), then their poses.
     // HalfTransform axes -> canvas Euler names: the inverse of

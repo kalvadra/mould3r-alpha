@@ -35,7 +35,15 @@ private:
     // Only for a saved fixture — the built-in boxes are set in their own
     // dialog — so the button reads disabled otherwise (UpdateEditButton).
     void OnEditFixture(wxCommandEvent&);
+
+    // "Delete Fixture" (red): after a confirm, removes the selected library
+    // fixture's .fixture file and rescans. The mould-half STEP files it
+    // points at are left alone. Saved fixtures only, like Edit.
+    void OnDeleteFixture(wxCommandEvent&);
+
+    // Edit + Delete read disabled unless a saved fixture is selected.
     void UpdateEditButton();
+    bool HasSavedFixture() const;
 
     // After the editor saves (new or edited): rescan the library and select
     // the saved file, so its preview — and what Select applies — is current.
@@ -91,7 +99,8 @@ private:
     wxPoint m_dragOffset;
     bool    m_dragging = false;
 
-    class RoundedButton* m_btnEdit = nullptr;   // "Edit Fixture..."
+    class RoundedButton* m_btnEdit = nullptr;     // "Edit Fixture..."
+    class RoundedButton* m_btnDelete = nullptr;   // "Delete Fixture"
 
-    enum { ID_NewFixture = wxID_HIGHEST + 300, ID_Cancel, ID_EditFixture };
+    enum { ID_NewFixture = wxID_HIGHEST + 300, ID_Cancel, ID_EditFixture, ID_DeleteFixture };
 };

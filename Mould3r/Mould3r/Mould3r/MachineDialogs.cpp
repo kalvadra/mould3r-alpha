@@ -44,6 +44,12 @@ namespace
         b->SetForegroundColour(Style::TextPrimary);
         b->SetFont(UiFont(9, wxFONTWEIGHT_SEMIBOLD));
     }
+    void StyleDanger(RoundedButton* b)    // red: Delete Machine
+    {
+        b->SetBackgroundColour(Style::BtnDanger);
+        b->SetForegroundColour(*wxWHITE);
+        b->SetFont(UiFont(9, wxFONTWEIGHT_SEMIBOLD));
+    }
 
     wxString Num(const std::optional<double>& v, const char* fmt, const wxString& unit)
     {
@@ -68,7 +74,7 @@ namespace
         return s;
     }
 
-    enum { ID_NewMachine = wxID_HIGHEST + 420, ID_CancelBtn };
+    enum { ID_NewMachine = wxID_HIGHEST + 420, ID_CancelBtn, ID_EditMachine, ID_DeleteMachine };
 }
 
 // ===========================================================================
@@ -659,15 +665,16 @@ void MachineConfigDialog::OnSave(wxCommandEvent&)
 // ===========================================================================
 // MachineSelectDialog
 // ===========================================================================
-MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& currentPath)
-    : FramelessMachineDialog(parent, "Select Machine", wxSize(870, 540))
+MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& currentPath, bool noneLoaded)
+    : FramelessMachineDialog(parent, "Select Machine", wxSize(870, 540)),
+      m_loadedPath(currentPath)
 {
     m_libs.Scan();
     wxPanel* c = Content();
     wxBoxSizer* body = Body();
 
     auto* subtitle = new wxStaticText(c, wxID_ANY,
-        "Choose a machine to mould with, or create a new one.\n"
+        "Choose a machine to mould with, create a new one, or choose No machine to work without one.\n"
         "A machine is an injection unit, a clamp and an ejection system, saved together.");
     subtitle->SetForegroundColour(Style::TextPrimary);
     subtitle->SetFont(UiFont(9));
@@ -720,6 +727,12 @@ MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& cu
     auto* btnNew = new RoundedButton(c, ID_NewMachine, "New Machine...", wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
     StylePrimary(btnNew);
     btns->Add(btnNew, 0);
+    m_btnEdit = new RoundedButton(c, ID_EditMachine, "Edit Machine...", wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
+    StylePrimary(m_btnEdit);
+    btns->Add(m_btnEdit, 0, wxLEFT, 8);
+    m_btnDelete = new RoundedButton(c, ID_DeleteMachine, "Delete Machine", wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
+    StyleDanger(m_btnDelete);
+    btns->Add(m_btnDelete, 0, wxLEFT, 8);
     btns->AddStretchSpacer();
     auto* btnCancel = new RoundedButton(c, ID_CancelBtn, "Cancel", wxDefaultPosition, wxSize(90, 32), wxBORDER_NONE);
     StyleText(btnCancel);
@@ -730,19 +743,21 @@ MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& cu
     body->Add(btns, 0, wxEXPAND | wxALL, 14);
 
     Bind(wxEVT_BUTTON, &MachineSelectDialog::OnNewMachine, this, ID_NewMachine);
+    Bind(wxEVT_BUTTON, &MachineSelectDialog::OnEditMachine, this, ID_EditMachine);
+    Bind(wxEVT_BUTTON, &MachineSelectDialog::OnDeleteMachine, this, ID_DeleteMachine);
     Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Accept(); }, wxID_OK);
     Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { EndModal(wxID_CANCEL); }, ID_CancelBtn);
     m_list->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& e) { Select(e.GetIndex()); });
     m_list->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this](wxListEvent& e) { Select(e.GetIndex()); Accept(); });
 
     FinishLayout();
-    ScanConfigurations(currentPath);
+    ScanConfigurations(currentPath, noneLoaded);
 }
 
-void MachineSelectDialog::ScanConfigurations(const std::string& selectPath)
+void MachineSelectDialog::ScanConfigurations(const std::string& selectPath, bool selectNone)
 {
     m_configs = ConfigurationFile::Scan(AppPaths::Configurations().string());   // by name
-    m_row = -1;
+    m_row = selectNone ? kRowNoMachine : -1;
     std::vector<std::string> makers;
     for (size_t i = 0; i < m_configs.size(); ++i)
     {
@@ -763,11 +778,22 @@ void MachineSelectDialog::Populate()
     if (m_filter->GetSort() == kSortManufacturer)
         std::stable_sort(m_visible.begin(), m_visible.end(), [this](size_t a, size_t b)
             { return ManufacturerLess(m_configs[a].manufacturer, m_configs[b].manufacturer); });
+    // "No machine" leads the list whatever the filter and sort: it isn't
+    // anyone's machine, and it's always a valid choice.
+    m_visible.insert(m_visible.begin(), kNoMachineEntry);
 
     m_list->DeleteAllItems();
     long select = -1;
     for (size_t r = 0; r < m_visible.size(); ++r)
     {
+        if (m_visible[r] == kNoMachineEntry)
+        {
+            const long row = m_list->InsertItem((long)r, "No machine");
+            for (int col = 1; col <= 4; ++col) m_list->SetItem(row, col, kDash);
+            m_list->SetItemTextColour(row, Style::TextMuted);
+            if (m_row == kRowNoMachine) select = row;
+            continue;
+        }
         const MachineConfiguration& m = m_configs[m_visible[r]];
         const long row = m_list->InsertItem((long)r, U8(m.name));
         m_list->SetItem(row, 1, m.manufacturer.empty() ? kDash : U8(m.manufacturer));
@@ -792,17 +818,49 @@ void MachineSelectDialog::Populate()
 
 void MachineSelectDialog::Select(long row)
 {
-    m_row = (row >= 0 && row < (long)m_visible.size()) ? (long)m_visible[(size_t)row] : -1;
+    if (row < 0 || row >= (long)m_visible.size())
+        m_row = -1;
+    else if (m_visible[(size_t)row] == kNoMachineEntry)
+        m_row = kRowNoMachine;
+    else
+        m_row = (long)m_visible[(size_t)row];
     RefreshPreview();
+    UpdateButtons();
+}
+
+void MachineSelectDialog::UpdateButtons()
+{
+    const bool saved = m_row >= 0;
+    // Visually disabled (not Disable()) so the tooltip still explains why.
+    m_btnEdit->SetVisuallyDisabled(!saved);
+    m_btnEdit->SetToolTip(saved ? wxString("Change this machine's name, parts and recommended fixtures")
+                                : wxString("Select a saved machine to edit"));
+    m_btnDelete->SetVisuallyDisabled(!saved);
+    m_btnDelete->SetToolTip(saved ? wxString("Delete this machine's file from the machine library")
+                                  : wxString("Select a saved machine to delete"));
 }
 
 void MachineSelectDialog::RefreshPreview()
 {
+    if (m_row == kRowNoMachine)
+    {
+        m_lblMaker->SetLabel("Manufacturer: " + kDash);
+        m_lblDescription->SetLabel("Work without a machine: nothing is checked against an injection unit, "
+                                   "clamp or ejection system.");
+        m_lblDescription->UnsetToolTip();
+        m_lblUnit->SetLabel("Injection Unit: none");
+        m_lblClamp->SetLabel("Clamp: none");
+        m_lblEjection->SetLabel("Ejection: none (ejector pins can go anywhere)");
+        Layout();
+        return;
+    }
     if (m_row < 0)
     {
+        // m_visible always holds the "No machine" row, so 1 = no saved machine listed.
         const wxString none = m_configs.empty()
             ? wxString("No machines yet: use New Machine... to make one.")
-            : m_visible.empty() ? wxString("No machines from the chosen manufacturers.") : kDash;
+            : m_visible.size() <= 1 ? wxString("No machines from the chosen manufacturers.") : kDash;
+        m_lblDescription->UnsetToolTip();
         m_lblMaker->SetLabel("Manufacturer: " + kDash);
         m_lblDescription->SetLabel(kDash);
         m_lblUnit->SetLabel("Injection Unit: " + none);
@@ -832,8 +890,61 @@ void MachineSelectDialog::OnNewMachine(wxCommandEvent&)
     ScanConfigurations(dlg.GetConfiguration().path);
 }
 
+void MachineSelectDialog::OnEditMachine(wxCommandEvent&)
+{
+    if (m_row < 0) return;   // button reads disabled: nothing to edit
+    // The scanned configuration carries its file, so Save overwrites it.
+    MachineConfigDialog dlg(this, m_configs[(size_t)m_row]);
+    if (dlg.ShowModal() != wxID_OK) return;
+    m_libs.Scan();   // the user may have added unit files meanwhile
+    ScanConfigurations(dlg.GetConfiguration().path);
+}
+
+void MachineSelectDialog::OnDeleteMachine(wxCommandEvent&)
+{
+    if (m_row < 0) return;   // button reads disabled: nothing to delete
+    const MachineConfiguration m = m_configs[(size_t)m_row];
+    const fs::path file(m.path);
+
+    wxString msg = "Delete the machine \"" + U8(m.name) + "\"?\n\n"
+                   "This permanently removes " + AppPaths::ToWx(file.filename()) +
+                   " from the machine library. The injection unit, clamp and ejection "
+                   "files it uses stay in their libraries.";
+    if (ConfigurationFile::SameRef(m.path, m_loadedPath))
+        msg << "\n\nIt's the machine loaded now, so you'll continue without a machine "
+               "unless you select another.";
+    if (wxMessageBox(msg, "Delete Machine", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this) != wxYES)
+        return;
+
+    // Already gone (deleted outside the app) counts as done: the rescan drops it.
+    std::error_code ec;
+    fs::remove(file, ec);
+    if (ec)
+    {
+        wxMessageBox("Couldn't delete " + AppPaths::ToWx(file.filename()) + ":\n" + wxString(ec.message()),
+                     "Delete Machine", wxOK | wxICON_ERROR, this);
+        return;
+    }
+    m_deleted.push_back(m.path);
+    ScanConfigurations(std::string());   // nothing selected afterwards
+}
+
+bool MachineSelectDialog::WasDeleted(const std::string& path) const
+{
+    for (const std::string& d : m_deleted)
+        if (ConfigurationFile::SameRef(d, path)) return true;
+    return false;
+}
+
 void MachineSelectDialog::Accept()
 {
+    if (m_row == kRowNoMachine)
+    {
+        m_chosen = MachineConfiguration{};
+        m_chosenNone = true;
+        EndModal(wxID_OK);
+        return;
+    }
     if (m_row < 0)
     {
         wxMessageBox("Please select a machine before continuing.", "No Machine Selected",
