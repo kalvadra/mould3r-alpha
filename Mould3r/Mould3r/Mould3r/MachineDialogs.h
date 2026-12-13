@@ -7,16 +7,23 @@
 //                         configurations (Machines/Configurations/*.mach)
 //                         with the injection unit, clamp and ejection each
 //                         uses, a preview card, and New Machine... /
-//                         Edit Machine... / Delete Machine / Cancel / Select.
+//                         Edit Machine... / Copy Machine... / Delete Machine /
+//                         Cancel / Select.
 //   MachineConfigDialog   a machine's three parts — Injection Unit, Clamp,
-//                         Ejection — picked from their libraries, plus its
-//                         name and its recommended fixtures (ticked from the
-//                         fixture library). Save writes the .mach file.
+//                         Ejection — picked from their libraries (each card's
+//                         "Manage..." opens that library's MachinePartsDialog),
+//                         plus its name and its recommended fixtures (ticked
+//                         from the fixture library). Save writes the .mach file.
 //   RecommendedFixtureDialog
 //                         shown when the machine changes and the loaded
 //                         fixture isn't one it recommends: offers to switch.
 //   LibraryFilterPanel    the Sort by / Manufacturer sidebar on the left of
 //                         Select Machine and Select Fixture.
+//   LinksBox              the read-only Links list beside the preview card of
+//                         Select Machine / Select Fixture (and in Configure
+//                         Machine): clickable web / email links, grouped.
+//   LinksEditDialog       Edit Links: a fixture's or machine's links as rows
+//                         of Label + Address (Configure Machine, Fixture Editor).
 //
 // Both share the fixture picker's frameless look (custom title row you can
 // drag, hairline border, DWM-rounded corners on Win11) via
@@ -26,6 +33,7 @@
 
 #include <wx/wx.h>
 #include <wx/listctrl.h>
+#include <wx/scrolwin.h>
 
 #include <functional>
 #include <set>
@@ -99,6 +107,50 @@ struct MachineLibraries
     wxString EjectionBrief(const std::string& ref) const;
 };
 
+// ---------------------------------------------------------------------------
+// Links (see SourceLinks.h for the file form).
+// ---------------------------------------------------------------------------
+struct LinkGroup
+{
+    wxString                title;   // heading; blank = none
+    std::vector<SourceLink> links;
+};
+
+// A machine's links for the Links box: the machine's own ("Machine"), then
+// each part that has any ("Injection Unit: <name>", ...). Parts that are N/A
+// or whose file is missing add nothing.
+std::vector<LinkGroup> MachineLinkGroups(const MachineConfiguration& m, const MachineLibraries& libs);
+
+// The card-styled, read-only Links list. Each link opens in the browser when
+// clicked — web and email addresses only (SourceLinks::OpenableUrl); anything
+// else shows as muted text with the address in its tooltip. Scrolls when the
+// links don't fit; long labels are shortened (full text in the tooltip).
+// Optionally a small action button sits at the right of the header (Configure
+// Machine's "Edit...").
+class LinksBox : public wxPanel
+{
+public:
+    LinksBox(wxWindow* parent, const wxString& header = "LINKS",
+             const wxString& actionLabel = wxEmptyString);
+
+    void SetLinks(const std::vector<SourceLink>& links);    // one untitled group
+    void SetGroups(const std::vector<LinkGroup>& groups);   // empty groups skipped
+    void ShowMessage(const wxString& message);               // instead of links (muted)
+
+    // The header button's click (only with an actionLabel).
+    void OnAction(std::function<void()> fn) { m_onAction = std::move(fn); }
+
+private:
+    void ClearRows();
+    void AddLink(const SourceLink& l, int indent);
+    void AddNote(const wxString& text);
+    void Finish();
+
+    wxScrolledWindow*     m_scroll = nullptr;
+    wxBoxSizer*           m_rows = nullptr;
+    std::function<void()> m_onAction;
+};
+
 // Frameless dialog chrome shared by the two machine dialogs.
 class FramelessMachineDialog : public wxDialog
 {
@@ -126,6 +178,37 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Edit Links: one row per link — Label (optional) | Address | remove — plus
+// Add Link. Save drops blank rows; a row with a label but no address asks for
+// one; addresses that won't open from the Links box (not web / email) are
+// listed for a confirm. GetLinks() holds the result after wxID_OK.
+// ---------------------------------------------------------------------------
+class LinksEditDialog : public FramelessMachineDialog
+{
+public:
+    // `subject` finishes "Links for ...": "this machine", "this fixture".
+    LinksEditDialog(wxWindow* parent, const wxString& subject, const std::vector<SourceLink>& links);
+
+    const std::vector<SourceLink>& GetLinks() const { return m_links; }
+
+private:
+    struct Row
+    {
+        wxPanel*    panel = nullptr;
+        wxTextCtrl* label = nullptr;
+        wxTextCtrl* url = nullptr;
+    };
+    void AddRow(const SourceLink& l, bool focus);
+    void RemoveRow(wxPanel* panel);
+    void OnSave(wxCommandEvent&);
+
+    wxScrolledWindow*       m_scroll = nullptr;
+    wxBoxSizer*             m_rowsSizer = nullptr;
+    std::vector<Row>        m_rows;
+    std::vector<SourceLink> m_links;
+};
+
+// ---------------------------------------------------------------------------
 // Configure Machine: name + Injection Unit / Clamp / Ejection.
 // ---------------------------------------------------------------------------
 class MachineConfigDialog : public FramelessMachineDialog
@@ -139,6 +222,11 @@ public:
     // The saved configuration (path set) once ShowModal returned wxID_OK.
     const MachineConfiguration& GetConfiguration() const { return m_config; }
 
+    // Were any parts added, edited or deleted through a card's "Manage..."
+    // (whether or not the machine was then saved)? The caller re-resolves the
+    // loaded machine's parts.
+    bool PartsChanged() const { return m_partsChanged; }
+
 private:
     struct Section
     {
@@ -149,11 +237,15 @@ private:
         // edit doesn't silently drop it.
         std::vector<std::string> refs;
     };
-    Section AddSection(const wxString& title);
+    // `kind` is a MachinePartKind (MachinePartDialogs.h), for the card's
+    // "Manage..." button.
+    Section AddSection(const wxString& title, int kind);
+    void    OnManageParts(int kind);
     void    FillChoices(const MachineConfiguration& seed);
     void    UpdateDetails();
     void    AddFixtureCard(wxSizer* column);
     void    FillFixtures(const MachineConfiguration& seed);
+    void    OnEditLinks();
     void    OnSave(wxCommandEvent&);
 
     MachineLibraries     m_libs;
@@ -171,6 +263,12 @@ private:
     // draws each item in the system's white, whatever the list's colours.
     wxListCtrl*              m_fixtures = nullptr;
     std::vector<std::string> m_fixtureRefs;
+
+    // The machine's own links (Edit... opens LinksEditDialog); saved with it.
+    std::vector<SourceLink>  m_links;
+    LinksBox*                m_linksBox = nullptr;
+
+    bool                     m_partsChanged = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -247,8 +345,11 @@ private:
 //
 // The "No machine" row always leads the list (whatever the filter and sort);
 // choosing it ends the dialog with ChoseNoMachine() true, and the caller
-// clears the loaded machine. Edit Machine... and Delete Machine act on the
-// selected saved machine (they read disabled on "No machine" / nothing).
+// clears the loaded machine. Edit Machine..., Copy Machine... and Delete
+// Machine act on the selected saved machine (they read disabled on "No
+// machine" / nothing). Copy opens Configure Machine filled from it — parts,
+// description, recommended fixtures, links — as a NEW machine named
+// "<name> (copy)"; Save writes a new file and the copy is selected.
 // Delete removes the .mach file only; its part files stay in their
 // libraries. Edits and deletes take effect on disk straight away, so they
 // stand whichever button closes the dialog: check WasDeleted afterwards.
@@ -284,6 +385,7 @@ private:
     void UpdateButtons();     // Edit / Delete need a saved machine selected
     void OnNewMachine(wxCommandEvent&);
     void OnEditMachine(wxCommandEvent&);
+    void OnCopyMachine(wxCommandEvent&);
     void OnDeleteMachine(wxCommandEvent&);
     void Accept();
 
@@ -299,6 +401,7 @@ private:
 
     LibraryFilterPanel* m_filter = nullptr;
     RoundedButton* m_btnEdit = nullptr;
+    RoundedButton* m_btnCopy = nullptr;
     RoundedButton* m_btnDelete = nullptr;
     wxListCtrl*   m_list = nullptr;
     wxStaticText* m_lblMaker = nullptr;
@@ -306,4 +409,5 @@ private:
     wxStaticText* m_lblUnit = nullptr;
     wxStaticText* m_lblClamp = nullptr;
     wxStaticText* m_lblEjection = nullptr;
+    LinksBox*     m_linksBox = nullptr;   // the machine's links + its parts'
 };

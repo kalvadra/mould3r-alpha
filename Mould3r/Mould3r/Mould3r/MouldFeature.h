@@ -488,6 +488,11 @@ struct RunnerFeature
     SolidMesh solid;
     SolidMesh coldPlugSolid;
 
+    // Runtime identity (GLCanvas::EnsureFeatureUids), so an ejector attached
+    // to this runner finds it again after other runners are removed and the
+    // rest renumber. 0 = not yet assigned. Never saved.
+    uint64_t uid = 0;
+
     // Part 7 (R1): the runner's route from the shared sprue feed point to
     // `point`.  Populated as a Simple path (start = sprue parting point, end =
     // point) by GLCanvas::ComputeRunnerPath, so it is byte-identical to the
@@ -514,6 +519,9 @@ struct GateFeature
     SolidMesh solid;          // tapered gate frustum
     SolidMesh subRunnerSolid; // straight sub-runner cylinder
 
+    // Runtime identity, as RunnerFeature::uid (an ejector on this sub-runner).
+    uint64_t uid = 0;
+
     // Path from the gate to the nearest feed point (sprue parting pt or runner pt)
     glm::vec3 pathEnd{ 0.0f };
     bool      hasPath = false;
@@ -536,6 +544,25 @@ struct GateFeature
     // origin; nodes.back() is the feed attach point (auto-snapped while Simple,
     // freely authored while Complex).
     FeaturePath subPath;
+
+    // Feed attachment — where the sub-runner's far end sits on its upstream
+    // feed, so the gate can FOLLOW that feed (dependency order Sprue ->
+    // Runners -> Gates): on the sprue's parting point (runner = -1), or on
+    // runner `runner` at arc-length fraction t (0 = its feed end, 1 = its
+    // endpoint) along that runner's centreline. Captured from the settled path
+    // at every gate rebuild, with the endpoint position it described (`at`).
+    // On the next rebuild, an endpoint still at `at` (not moved by the user
+    // since) is re-placed onto the same element at the same fraction, so it
+    // stays connected when the sprue or that runner changes. Runtime only
+    // (re-captured after a load); RemoveRunnerAtMouse renumbers `runner`.
+    // See GLCanvas::FollowGateFeed / CaptureGateFeed.
+    struct FeedAttach
+    {
+        bool      valid = false;
+        int       runner = -1;
+        float     t = 0.0f;
+        glm::vec3 at{ 0.0f };
+    } feedAttach;
 
     // Auto-embed result: the back-extension (mm, from the placed point into
     // the part) that seats the WHOLE start cross-section inside the part.
@@ -586,6 +613,31 @@ struct EjectorFeature
     bool      siteAnchored   = false;
     float     baseY          = 0.0f;   // ejector-plane height (saved)
     float     embedExtension = 0.0f;   // derived, never saved
+
+    // Parent-object association, same semantics as GateFeature / VentInstance:
+    // a FREE pin placed on a part's surface belongs to that part (parentIndex
+    // into m_objects, localPos in its model space) and follows it when it's
+    // transformed (GLCanvas::ReanchorEjector), and is deleted with it. -1 for
+    // a machine-site pin (its XZ is the machine's; only its tip refits to the
+    // parts) and for a pin snapped onto a sprue / runner / gate channel.
+    int       parentIndex = -1;
+    glm::vec3 localPos{ 0.0f };
+
+    // Path attachment — a pin placed on a feed channel sticks to it: on the
+    // sprue's parting point, or on a runner / gate sub-runner (by uid) at
+    // arc-length fraction pathT along its centreline, offset sideways by
+    // pathOffset (signed, mm, in XZ — a Ctrl grid-snapped pin can sit off the
+    // centreline within the channel). Re-placed whenever the feed rebuilds
+    // (GLCanvas::UpdatePathEjectors). Mutually exclusive with parentIndex.
+    // Runtime only: worked out again from the pin's position after a load
+    // (ownerPending / pathPending), once the channels exist.
+    enum class Channel { None, Sprue, Runner, Gate };
+    Channel   pathKind = Channel::None;
+    uint64_t  pathUid = 0;
+    float     pathT = 0.0f;
+    float     pathOffset = 0.0f;
+    bool      pathPending = false;    // derive the path attachment at the next feed rebuild
+    bool      ownerPending = false;   // ...and, failing that, the owning part
 
     void Destroy() { solid.Destroy(); }
 };

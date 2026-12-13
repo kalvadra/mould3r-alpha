@@ -49,6 +49,10 @@
 //                                        fixture known to work well with the
 //                                        machine; none = no recommendation
 //
+// LINKS: every element may also carry `link = Label | URL` lines (one per
+// link, in order; see SourceLinks.h) — where to buy the part or read about
+// it. Select Machine shows a machine's own links and those of its parts.
+//
 // A configuration refers to its units by FILE, relative to each library folder
 // (subfolders allowed, '/' separated), not by display name, so renaming a
 // unit's `name` doesn't break the machines that use it. Blank = N/A. The
@@ -78,6 +82,8 @@
 #include <string>
 #include <vector>
 
+#include "SourceLinks.h"
+
 struct InjectionUnit
 {
     std::string name;                       // display name (file stem when the file leaves it blank)
@@ -85,6 +91,7 @@ struct InjectionUnit
     std::optional<double> maxVolumeCm3;     // maximum shot volume [cm3]
     std::optional<double> maxPressureMPa;   // maximum injection pressure on the melt [MPa]
     std::optional<double> maxTemperatureC;  // maximum melt temperature [degC]
+    std::vector<SourceLink> links;          // where to source it / read about it
 
     std::string path;                       // file it was read from (empty if never saved)
 };
@@ -94,6 +101,7 @@ struct Clamp
     std::string name;                       // display name (file stem when the file leaves it blank)
     std::string manufacturer;
     std::optional<double> maxClampForceKN;   // maximum clamp force [kN]
+    std::vector<SourceLink> links;           // where to source it / read about it
 
     std::string path;                       // file it was read from (empty if never saved)
 };
@@ -117,6 +125,7 @@ struct EjectionSystem
     std::vector<PinLocation> pinLocations;  // possible pin locations; empty = anywhere
     std::optional<double> maxForceKN;       // maximum ejection (forward) force [kN]
     std::optional<double> strokeMm;         // maximum ejector travel [mm]
+    std::vector<SourceLink> links;          // where to source it / read about it
 
     std::string path;                       // file it was read from (empty if never saved)
 
@@ -142,6 +151,9 @@ struct MachineConfiguration
     // library (AppPaths::Fixtures()), in file order. Changing to this machine
     // offers to switch to one of them, and the fixture picker lists them first.
     std::vector<std::string> recommendedFixtures;
+
+    // The machine's own links (its parts keep theirs in their own files).
+    std::vector<SourceLink> links;
 
     std::string path;            // file it was read from (empty if never saved)
 };

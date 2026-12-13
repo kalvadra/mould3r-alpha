@@ -231,6 +231,9 @@
     <ClCompile Include="MachineDialogs.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="MachinePartDialogs.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="PerspectiveButton.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -449,7 +452,13 @@
     <ClInclude Include="MachineFile.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SourceLinks.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="MachineDialogs.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="MachinePartDialogs.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PerspectiveButton.h">

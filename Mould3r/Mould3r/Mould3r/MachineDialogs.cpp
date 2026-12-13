@@ -1,11 +1,15 @@
 // MachineDialogs.cpp — see MachineDialogs.h.
 #include "MachineDialogs.h"   // wx first
 
+#include <wx/hyperlink.h>
+#include <wx/utils.h>          // wxLaunchDefaultBrowser
+
 #include <algorithm>
 #include <filesystem>
 #include <system_error>
 
 #include "AppPaths.h"
+#include "MachinePartDialogs.h"   // each part card's "Manage..."
 #include "RoundedButton.h"
 #include "WindowEffects.h"     // DWM corner rounding for the frameless dialogs
 #include "style.h"
@@ -74,7 +78,8 @@ namespace
         return s;
     }
 
-    enum { ID_NewMachine = wxID_HIGHEST + 420, ID_CancelBtn, ID_EditMachine, ID_DeleteMachine };
+    enum { ID_NewMachine = wxID_HIGHEST + 420, ID_CancelBtn, ID_EditMachine, ID_DeleteMachine, ID_AddLink,
+           ID_CopyMachine };
 }
 
 // ===========================================================================
@@ -216,6 +221,328 @@ wxString MachineText::MachineTip(const MachineConfiguration& m, const MachineLib
       << "\nClamp: " << libs.ClampBrief(m.clamp)
       << "\nEjection: " << libs.EjectionBrief(m.ejection);
     return s;
+}
+
+// ===========================================================================
+// Links
+// ===========================================================================
+std::vector<LinkGroup> MachineLinkGroups(const MachineConfiguration& m, const MachineLibraries& libs)
+{
+    std::vector<LinkGroup> groups;
+    groups.push_back({ "Machine", m.links });
+    auto add = [&groups](const wxString& kind, const auto& items, const std::string& folder,
+                         const std::string& ref)
+    {
+        const int i = ConfigurationFile::Find(items, folder, ref);
+        if (i >= 0)
+            groups.push_back({ kind + ": " + U8(items[(size_t)i].name), items[(size_t)i].links });
+    };
+    add("Injection Unit", libs.units, libs.unitsFolder, m.injectionUnit);
+    add("Clamp", libs.clamps, libs.clampsFolder, m.clamp);
+    add("Ejection", libs.ejections, libs.ejectionFolder, m.ejection);
+    return groups;
+}
+
+namespace
+{
+    // A label cut to `max` characters with an ellipsis, so a long one can't
+    // widen the Links box (the full text goes in the tooltip).
+    wxString Shorten(const wxString& s, size_t max)
+    {
+        if (s.length() <= max) return s;
+        return s.Left(max - 1) + wxString::FromUTF8("\xE2\x80\xA6");
+    }
+    constexpr size_t kLinkChars  = 40;
+    constexpr size_t kTitleChars = 44;
+}
+
+LinksBox::LinksBox(wxWindow* parent, const wxString& header, const wxString& actionLabel)
+    : wxPanel(parent, wxID_ANY)
+{
+    SetBackgroundColour(Style::CardBg);
+    auto* s = new wxBoxSizer(wxVERTICAL);
+
+    auto* headRow = new wxBoxSizer(wxHORIZONTAL);
+    auto* h = new wxStaticText(this, wxID_ANY, header);
+    h->SetForegroundColour(Style::TextSubtle);
+    h->SetFont(UiFont(8, wxFONTWEIGHT_BOLD));
+    headRow->Add(h, 1, wxALIGN_CENTER_VERTICAL);
+    if (!actionLabel.empty())
+    {
+        auto* btn = new RoundedButton(this, wxID_ANY, actionLabel, wxDefaultPosition,
+                                      wxSize(70, 24), wxBORDER_NONE);
+        StylePrimary(btn);
+        btn->SetFont(UiFont(8, wxFONTWEIGHT_SEMIBOLD));
+        btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { if (m_onAction) m_onAction(); });
+        headRow->Add(btn, 0, wxALIGN_CENTER_VERTICAL);
+    }
+    s->Add(headRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+
+    // Vertical scrolling only: with a scroll rate set, the window's best
+    // height is its min height (wxScrolled), so many links scroll instead of
+    // growing the card row.
+    m_scroll = new wxScrolledWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                    wxVSCROLL | wxBORDER_NONE);
+    m_scroll->SetBackgroundColour(Style::CardBg);
+    m_scroll->SetScrollRate(0, 8);
+    m_scroll->SetMinSize(wxSize(-1, 48));
+    m_rows = new wxBoxSizer(wxVERTICAL);
+    m_scroll->SetSizer(m_rows);
+    s->Add(m_scroll, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+    s->AddSpacer(8);
+    SetSizer(s);
+
+    ShowMessage(kDash);
+}
+
+void LinksBox::ClearRows()
+{
+    m_rows->Clear(true);   // destroys the rows' windows too
+}
+
+void LinksBox::AddLink(const SourceLink& l, int indent)
+{
+    const std::string open = SourceLinks::OpenableUrl(l.url);
+    const wxString label = U8(l.DisplayLabel());
+    wxWindow* w = nullptr;
+    if (!open.empty())
+    {
+        auto* link = new wxHyperlinkCtrl(m_scroll, wxID_ANY, Shorten(label, kLinkChars), U8(open),
+            wxDefaultPosition, wxDefaultSize, wxHL_ALIGN_LEFT | wxHL_CONTEXTMENU | wxBORDER_NONE);
+        // Recolour all three states for the dark card (as the About box does).
+        link->SetNormalColour(Style::Accent);
+        link->SetHoverColour(Style::TextPrimary);
+        link->SetVisitedColour(Style::Accent);
+        link->SetBackgroundColour(Style::CardBg);
+        // Open the checked address ourselves rather than the control's default.
+        link->Bind(wxEVT_HYPERLINK, [](wxHyperlinkEvent& e) { wxLaunchDefaultBrowser(e.GetURL()); });
+        link->SetToolTip(l.label.empty() ? U8(open) : label + "\n" + U8(open));
+        w = link;
+    }
+    else
+    {
+        auto* t = new wxStaticText(m_scroll, wxID_ANY, Shorten(label, kLinkChars));
+        t->SetForegroundColour(Style::TextMuted);
+        t->SetToolTip(U8(l.url) + "\n\nOnly web (http / https) and email links open from here.");
+        w = t;
+    }
+    w->SetFont(UiFont(8));
+    m_rows->Add(w, 0, wxLEFT, indent);   // indented under a group heading
+    m_rows->AddSpacer(3);
+}
+
+void LinksBox::AddNote(const wxString& text)
+{
+    auto* t = new wxStaticText(m_scroll, wxID_ANY, text);
+    t->SetForegroundColour(Style::TextMuted);
+    t->SetFont(UiFont(8));
+    m_rows->Add(t, 0);
+}
+
+void LinksBox::Finish()
+{
+    m_scroll->FitInside();
+    m_scroll->Scroll(0, 0);
+    m_scroll->Layout();
+    Layout();
+    Refresh();
+}
+
+void LinksBox::SetLinks(const std::vector<SourceLink>& links)
+{
+    SetGroups({ LinkGroup{ wxString(), links } });
+}
+
+void LinksBox::SetGroups(const std::vector<LinkGroup>& groups)
+{
+    ClearRows();
+    bool any = false;
+    for (const LinkGroup& g : groups)
+    {
+        if (g.links.empty()) continue;
+        int indent = 0;
+        if (!g.title.empty())
+        {
+            if (any) m_rows->AddSpacer(5);
+            auto* t = new wxStaticText(m_scroll, wxID_ANY, Shorten(g.title, kTitleChars));
+            t->SetForegroundColour(Style::TextPrimary);
+            t->SetFont(UiFont(8, wxFONTWEIGHT_SEMIBOLD));
+            if (g.title.length() > kTitleChars) t->SetToolTip(g.title);
+            m_rows->Add(t, 0, wxBOTTOM, 3);
+            indent = 10;
+        }
+        for (const SourceLink& l : g.links) AddLink(l, indent);
+        any = true;
+    }
+    if (!any) AddNote("No links.");
+    Finish();
+}
+
+void LinksBox::ShowMessage(const wxString& message)
+{
+    ClearRows();
+    AddNote(message);
+    Finish();
+}
+
+// ===========================================================================
+// LinksEditDialog
+// ===========================================================================
+namespace
+{
+    constexpr int kLinkLabelW = 200;   // Label column width in Edit Links
+}
+
+LinksEditDialog::LinksEditDialog(wxWindow* parent, const wxString& subject,
+                                 const std::vector<SourceLink>& links)
+    : FramelessMachineDialog(parent, "Edit Links", wxSize(700, 440))
+    , m_links(links)
+{
+    wxPanel* c = Content();
+    wxBoxSizer* body = Body();
+
+    auto* subtitle = new wxStaticText(c, wxID_ANY,
+        "Links for " + subject + ": where to buy parts or find information, such as a supplier\n"
+        "page, a datasheet or a build guide. Leave a label blank to show the address instead.");
+    subtitle->SetForegroundColour(Style::TextPrimary);
+    subtitle->SetFont(UiFont(9));
+    body->Add(subtitle, 0, wxLEFT | wxRIGHT | wxTOP, 18);
+
+    // Column headings, lined up with the row fields below.
+    auto* heads = new wxBoxSizer(wxHORIZONTAL);
+    auto head = [c](const wxString& text)
+    {
+        auto* t = new wxStaticText(c, wxID_ANY, text);
+        t->SetForegroundColour(Style::TextSubtle);
+        t->SetFont(UiFont(8, wxFONTWEIGHT_BOLD));
+        return t;
+    };
+    auto* hLabel = head("LABEL");
+    hLabel->SetMinSize(wxSize(kLinkLabelW, -1));
+    heads->Add(hLabel, 0);
+    heads->Add(head("ADDRESS"), 1, wxLEFT, 8);
+    body->Add(heads, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 18);
+
+    m_scroll = new wxScrolledWindow(c, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                    wxVSCROLL | wxBORDER_NONE);
+    m_scroll->SetBackgroundColour(Style::AppBg);
+    m_scroll->SetScrollRate(0, 10);
+    m_scroll->SetMinSize(wxSize(-1, 120));
+    m_rowsSizer = new wxBoxSizer(wxVERTICAL);
+    m_scroll->SetSizer(m_rowsSizer);
+    body->Add(m_scroll, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 18);
+
+    auto* btns = new wxBoxSizer(wxHORIZONTAL);
+    auto* btnAdd = new RoundedButton(c, ID_AddLink, "Add Link", wxDefaultPosition, wxSize(110, 32), wxBORDER_NONE);
+    StylePrimary(btnAdd);
+    btns->Add(btnAdd, 0);
+    btns->AddStretchSpacer();
+    auto* btnCancel = new RoundedButton(c, ID_CancelBtn, "Cancel", wxDefaultPosition, wxSize(90, 32), wxBORDER_NONE);
+    StyleText(btnCancel);
+    auto* btnSave = new RoundedButton(c, wxID_OK, "Save", wxDefaultPosition, wxSize(90, 32), wxBORDER_NONE);
+    StyleConfirm(btnSave);
+    btns->Add(btnCancel, 0, wxRIGHT, 8);
+    btns->Add(btnSave, 0);
+    body->Add(btns, 0, wxEXPAND | wxALL, 14);
+
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { AddRow(SourceLink{}, true); }, ID_AddLink);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { EndModal(wxID_CANCEL); }, ID_CancelBtn);
+    Bind(wxEVT_BUTTON, &LinksEditDialog::OnSave, this, wxID_OK);
+
+    for (const SourceLink& l : links) AddRow(l, false);
+    if (links.empty()) AddRow(SourceLink{}, false);   // a row ready to type into
+
+    FinishLayout();
+    if (!m_rows.empty()) m_rows.front().label->SetFocus();
+}
+
+void LinksEditDialog::AddRow(const SourceLink& l, bool focus)
+{
+    auto* panel = new wxPanel(m_scroll, wxID_ANY);
+    panel->SetBackgroundColour(Style::AppBg);
+    auto* s = new wxBoxSizer(wxHORIZONTAL);
+
+    auto field = [panel](const std::string& value, int width, const wxString& hint)
+    {
+        auto* t = new wxTextCtrl(panel, wxID_ANY, U8(value), wxDefaultPosition, wxSize(width, 26));
+        t->SetBackgroundColour(Style::InputBg);
+        t->SetForegroundColour(Style::TextPrimary);
+        t->SetFont(UiFont(9));
+        t->SetHint(hint);
+        return t;
+    };
+    Row r;
+    r.panel = panel;
+    r.label = field(l.label, kLinkLabelW, "Optional");
+    r.url = field(l.url, -1, "https://...");
+
+    // U+2715, as on the title-row close button.
+    auto* del = new RoundedButton(panel, wxID_ANY, wxString::FromUTF8("\xE2\x9C\x95"),
+                                  wxDefaultPosition, wxSize(28, 26), wxBORDER_NONE);
+    del->SetBackgroundColour(Style::AppBg);
+    del->SetForegroundColour(Style::TextMuted);
+    del->SetFont(UiFont(10));
+    del->SetToolTip("Remove this link");
+    // Deferred: the row (and this button) is destroyed by the removal.
+    del->Bind(wxEVT_BUTTON, [this, panel](wxCommandEvent&) { CallAfter([this, panel] { RemoveRow(panel); }); });
+
+    s->Add(r.label, 0, wxALIGN_CENTER_VERTICAL);
+    s->Add(r.url, 1, wxALIGN_CENTER_VERTICAL | wxLEFT, 8);
+    s->Add(del, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 6);
+    panel->SetSizer(s);
+    m_rowsSizer->Add(panel, 0, wxEXPAND | wxBOTTOM, 6);
+    m_rows.push_back(r);
+
+    m_scroll->FitInside();
+    m_scroll->Layout();
+    if (focus)
+    {
+        int ppuX = 0, ppuY = 1;
+        m_scroll->GetScrollPixelsPerUnit(&ppuX, &ppuY);
+        m_scroll->Scroll(0, m_scroll->GetVirtualSize().GetHeight() / std::max(1, ppuY));
+        r.label->SetFocus();
+    }
+}
+
+void LinksEditDialog::RemoveRow(wxPanel* panel)
+{
+    auto it = std::find_if(m_rows.begin(), m_rows.end(), [panel](const Row& r) { return r.panel == panel; });
+    if (it == m_rows.end()) return;
+    m_rows.erase(it);
+    m_rowsSizer->Detach(panel);
+    panel->Destroy();
+    m_scroll->FitInside();
+    m_scroll->Layout();
+}
+
+void LinksEditDialog::OnSave(wxCommandEvent&)
+{
+    std::vector<SourceLink> out;
+    wxString unopenable;
+    for (const Row& r : m_rows)
+    {
+        SourceLink l;
+        l.label = std::string(r.label->GetValue().Strip(wxString::both).utf8_str());
+        l.url = std::string(r.url->GetValue().Strip(wxString::both).utf8_str());
+        if (l.url.empty())
+        {
+            if (l.label.empty()) continue;   // a blank row
+            wxMessageBox("The link \"" + U8(l.label) + "\" has no address. Add one, or clear its "
+                         "label to drop the row.", "Edit Links", wxOK | wxICON_INFORMATION, this);
+            r.url->SetFocus();
+            return;
+        }
+        if (SourceLinks::OpenableUrl(l.url).empty()) unopenable << "\n    " << U8(l.url);
+        out.push_back(std::move(l));
+    }
+    if (!unopenable.empty() &&
+        wxMessageBox("These addresses aren't web or email links, so they won't open from the Links "
+                     "box (they're still saved and shown):" + unopenable + "\n\nSave anyway?",
+                     "Edit Links", wxYES_NO | wxICON_QUESTION, this) != wxYES)
+        return;
+
+    m_links = std::move(out);
+    EndModal(wxID_OK);
 }
 
 // ===========================================================================
@@ -410,9 +737,9 @@ MachineConfigDialog::MachineConfigDialog(wxWindow* parent, const MachineConfigur
     m_left->Add(grid, 0, wxEXPAND | wxLEFT | wxTOP, 14);
 
     // ---- The three parts --------------------------------------------------
-    m_unit = AddSection("INJECTION UNIT");
-    m_clamp = AddSection("CLAMP");
-    m_ejection = AddSection("EJECTION");
+    m_unit = AddSection("INJECTION UNIT", (int)MachinePartKind::InjectionUnit);
+    m_clamp = AddSection("CLAMP", (int)MachinePartKind::Clamp);
+    m_ejection = AddSection("EJECTION", (int)MachinePartKind::Ejection);
 
     // Reserve each details label's full height (every line of a set unit), so
     // switching to N/A or another unit doesn't reflow the dialog.
@@ -429,9 +756,20 @@ MachineConfigDialog::MachineConfigDialog(wxWindow* parent, const MachineConfigur
 
     FillChoices(seed);
 
-    // ---- Recommended fixtures (right column) ----------------------------------
-    AddFixtureCard(columns);
+    // ---- Right column: recommended fixtures, then the machine's links ------------
+    auto* right = new wxBoxSizer(wxVERTICAL);
+    columns->Add(right, 1, wxEXPAND);
+    AddFixtureCard(right);
     FillFixtures(seed);
+
+    m_links = seed.links;
+    m_linksBox = new LinksBox(c, "LINKS", "Edit...");
+    m_linksBox->SetMinSize(wxSize(-1, 110));
+    m_linksBox->SetToolTip("Where to buy this machine or read about it. Its parts' own links "
+                           "show in Select Machine.");
+    m_linksBox->OnAction([this] { OnEditLinks(); });
+    m_linksBox->SetLinks(m_links);
+    right->Add(m_linksBox, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
     body->Add(columns, 1, wxEXPAND);
 
     // ---- Buttons ------------------------------------------------------------
@@ -454,18 +792,29 @@ MachineConfigDialog::MachineConfigDialog(wxWindow* parent, const MachineConfigur
 
     FinishLayout();
     m_name->SetFocus();
+    m_name->SelectAll();   // a copy's "(copy)" name is ready to type over
 }
 
-MachineConfigDialog::Section MachineConfigDialog::AddSection(const wxString& title)
+MachineConfigDialog::Section MachineConfigDialog::AddSection(const wxString& title, int kind)
 {
     wxPanel* card = new wxPanel(Content(), wxID_ANY);
     card->SetBackgroundColour(Style::CardBg);
     auto* s = new wxBoxSizer(wxVERTICAL);
 
+    // Header, with "Manage..." on the right: that part library's manager.
+    auto* headRow = new wxBoxSizer(wxHORIZONTAL);
     auto* header = new wxStaticText(card, wxID_ANY, title);
     header->SetForegroundColour(Style::TextSubtle);
     header->SetFont(UiFont(8, wxFONTWEIGHT_BOLD));
-    s->Add(header, 0, wxLEFT | wxTOP, 10);
+    headRow->Add(header, 1, wxALIGN_CENTER_VERTICAL);
+    auto* manage = new RoundedButton(card, wxID_ANY, "Manage...", wxDefaultPosition, wxSize(76, 20), wxBORDER_NONE);
+    StylePrimary(manage);
+    manage->SetFont(UiFont(8, wxFONTWEIGHT_SEMIBOLD));
+    manage->SetToolTip("Add, edit or delete " +
+                       MachinePartText::Plural((MachinePartKind)kind).Lower() + " in the library");
+    manage->Bind(wxEVT_BUTTON, [this, kind](wxCommandEvent&) { OnManageParts(kind); });
+    headRow->Add(manage, 0, wxALIGN_CENTER_VERTICAL);
+    s->Add(headRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
 
     Section sec;
     sec.choice = new wxChoice(card, wxID_ANY);
@@ -607,6 +956,39 @@ void MachineConfigDialog::UpdateDetails()
     Content()->Layout();
 }
 
+void MachineConfigDialog::OnManageParts(int kind)
+{
+    auto refOf = [](const Section& s)
+    {
+        const int sel = s.choice->GetSelection();
+        return (sel >= 0 && sel < (int)s.refs.size()) ? s.refs[(size_t)sel] : std::string();
+    };
+    // The card's current choice, pre-selected in the manager.
+    const Section& sec = kind == (int)MachinePartKind::InjectionUnit ? m_unit
+                       : kind == (int)MachinePartKind::Clamp ? m_clamp : m_ejection;
+    MachinePartsDialog dlg(this, (MachinePartKind)kind, refOf(sec));
+    dlg.ShowModal();
+    if (!dlg.Changed()) return;
+    m_partsChanged = true;
+
+    // Re-read the libraries and refill all three cards, keeping each choice
+    // (a deleted part's ref stays, as "Missing: ...").
+    MachineConfiguration current;
+    current.injectionUnit = refOf(m_unit);
+    current.clamp = refOf(m_clamp);
+    current.ejection = refOf(m_ejection);
+    m_libs.Scan();
+    FillChoices(current);
+}
+
+void MachineConfigDialog::OnEditLinks()
+{
+    LinksEditDialog dlg(this, "this machine", m_links);
+    if (dlg.ShowModal() != wxID_OK) return;
+    m_links = dlg.GetLinks();
+    m_linksBox->SetLinks(m_links);
+}
+
 void MachineConfigDialog::OnSave(wxCommandEvent&)
 {
     const std::string name(m_name->GetValue().Strip(wxString::both).utf8_str());
@@ -634,6 +1016,7 @@ void MachineConfigDialog::OnSave(wxCommandEvent&)
     cfg.ejection = refOf(m_ejection);
     for (long row = 0; row < m_fixtures->GetItemCount() && row < (long)m_fixtureRefs.size(); ++row)
         if (m_fixtures->IsItemChecked(row)) cfg.recommendedFixtures.push_back(m_fixtureRefs[(size_t)row]);
+    cfg.links = m_links;
 
     // Editing keeps the machine's file; a new machine gets one named for it.
     std::error_code ec;
@@ -720,7 +1103,15 @@ MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& cu
     }
     cs->AddSpacer(10);
     card->SetSizer(cs);
-    body->Add(card, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
+
+    // The card and, beside it, the selected machine's links (its own, then
+    // each part's). Fixed width; the card takes the rest.
+    m_linksBox = new LinksBox(c);
+    m_linksBox->SetMinSize(wxSize(290, -1));
+    auto* cardRow = new wxBoxSizer(wxHORIZONTAL);
+    cardRow->Add(card, 1, wxEXPAND);
+    cardRow->Add(m_linksBox, 0, wxEXPAND | wxLEFT, 10);
+    body->Add(cardRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
 
     // ---- Buttons --------------------------------------------------------------------
     auto* btns = new wxBoxSizer(wxHORIZONTAL);
@@ -730,6 +1121,9 @@ MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& cu
     m_btnEdit = new RoundedButton(c, ID_EditMachine, "Edit Machine...", wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
     StylePrimary(m_btnEdit);
     btns->Add(m_btnEdit, 0, wxLEFT, 8);
+    m_btnCopy = new RoundedButton(c, ID_CopyMachine, "Copy Machine...", wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
+    StylePrimary(m_btnCopy);
+    btns->Add(m_btnCopy, 0, wxLEFT, 8);
     m_btnDelete = new RoundedButton(c, ID_DeleteMachine, "Delete Machine", wxDefaultPosition, wxSize(130, 32), wxBORDER_NONE);
     StyleDanger(m_btnDelete);
     btns->Add(m_btnDelete, 0, wxLEFT, 8);
@@ -744,6 +1138,7 @@ MachineSelectDialog::MachineSelectDialog(wxWindow* parent, const std::string& cu
 
     Bind(wxEVT_BUTTON, &MachineSelectDialog::OnNewMachine, this, ID_NewMachine);
     Bind(wxEVT_BUTTON, &MachineSelectDialog::OnEditMachine, this, ID_EditMachine);
+    Bind(wxEVT_BUTTON, &MachineSelectDialog::OnCopyMachine, this, ID_CopyMachine);
     Bind(wxEVT_BUTTON, &MachineSelectDialog::OnDeleteMachine, this, ID_DeleteMachine);
     Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Accept(); }, wxID_OK);
     Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { EndModal(wxID_CANCEL); }, ID_CancelBtn);
@@ -835,6 +1230,10 @@ void MachineSelectDialog::UpdateButtons()
     m_btnEdit->SetVisuallyDisabled(!saved);
     m_btnEdit->SetToolTip(saved ? wxString("Change this machine's name, parts and recommended fixtures")
                                 : wxString("Select a saved machine to edit"));
+    m_btnCopy->SetVisuallyDisabled(!saved);
+    m_btnCopy->SetToolTip(saved ? wxString("Start a new machine with this one's parts, description, "
+                                           "recommended fixtures and links")
+                                : wxString("Select a saved machine to copy"));
     m_btnDelete->SetVisuallyDisabled(!saved);
     m_btnDelete->SetToolTip(saved ? wxString("Delete this machine's file from the machine library")
                                   : wxString("Select a saved machine to delete"));
@@ -851,6 +1250,7 @@ void MachineSelectDialog::RefreshPreview()
         m_lblUnit->SetLabel("Injection Unit: none");
         m_lblClamp->SetLabel("Clamp: none");
         m_lblEjection->SetLabel("Ejection: none (ejector pins can go anywhere)");
+        m_linksBox->ShowMessage(kDash);
         Layout();
         return;
     }
@@ -866,6 +1266,7 @@ void MachineSelectDialog::RefreshPreview()
         m_lblUnit->SetLabel("Injection Unit: " + none);
         m_lblClamp->SetLabel("Clamp: " + kDash);
         m_lblEjection->SetLabel("Ejection: " + kDash);
+        m_linksBox->ShowMessage(kDash);
         Layout();
         return;
     }
@@ -879,6 +1280,7 @@ void MachineSelectDialog::RefreshPreview()
     m_lblUnit->SetLabel("Injection Unit: " + m_libs.UnitBrief(m.injectionUnit));
     m_lblClamp->SetLabel("Clamp: " + m_libs.ClampBrief(m.clamp));
     m_lblEjection->SetLabel("Ejection: " + m_libs.EjectionBrief(m.ejection));
+    m_linksBox->SetGroups(MachineLinkGroups(m, m_libs));
     Layout();
 }
 
@@ -897,6 +1299,35 @@ void MachineSelectDialog::OnEditMachine(wxCommandEvent&)
     MachineConfigDialog dlg(this, m_configs[(size_t)m_row]);
     if (dlg.ShowModal() != wxID_OK) return;
     m_libs.Scan();   // the user may have added unit files meanwhile
+    ScanConfigurations(dlg.GetConfiguration().path);
+}
+
+void MachineSelectDialog::OnCopyMachine(wxCommandEvent&)
+{
+    if (m_row < 0) return;   // button reads disabled: nothing to copy
+    // Everything but the file: with no path, Configure Machine's Save makes a
+    // new one named for the machine. The name gets " (copy)" — or
+    // " (copy 2)", ... — so the default doesn't collide with a saved machine
+    // (by name or by file); the user can rename it before saving.
+    MachineConfiguration seed = m_configs[(size_t)m_row];
+    seed.path.clear();
+    const fs::path folder = AppPaths::Configurations();
+    auto taken = [&](const std::string& name)
+    {
+        for (const MachineConfiguration& m : m_configs)
+            if (ConfigurationFile::SameRef(m.name, name)) return true;
+        std::error_code ec;
+        return fs::exists(folder / (ConfigurationFile::FileStemFor(name) + ConfigurationFile::kExtension), ec);
+    };
+    const std::string base = seed.name;
+    std::string name = base + " (copy)";
+    for (int n = 2; taken(name) && n < 1000; ++n)
+        name = base + " (copy " + std::to_string(n) + ")";
+    seed.name = name;
+
+    MachineConfigDialog dlg(this, seed);
+    if (dlg.ShowModal() != wxID_OK) return;
+    m_libs.Scan();   // parts may have changed through "Manage..."
     ScanConfigurations(dlg.GetConfiguration().path);
 }
 

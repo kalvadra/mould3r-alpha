@@ -262,6 +262,13 @@ private:
     // until the ribbon exists; Save reads the field.
     std::string m_manufacturer;
 
+    // Where to source the fixture / read about it (the reopened fixture's, or
+    // none for a new one). The ribbon's Links button edits them
+    // (LinksEditDialog); Save writes them.
+    std::vector<SourceLink> m_links;
+    void OnEditLinks();
+    void UpdateLinksButton();   // its label carries the count; tooltip lists them
+
     // The .fixture being edited (LoadFixtureForEditing); empty for a new
     // fixture. Save defaults to this file.
     std::string m_editingPath;
@@ -278,6 +285,7 @@ private:
     wxTextCtrl* m_pathACtrl = nullptr;
     wxTextCtrl* m_pathBCtrl = nullptr;
     wxTextCtrl* m_manufacturerCtrl = nullptr;   // ribbon "MANUFACTURER" field, after Half B
+    class RoundedButton* m_btnLinks = nullptr;   // ribbon "LINKS" cell, after Manufacturer
 
     // Per-half "Hide" checkboxes in the top ribbon. Held as members so
     // (a) the OnHideHalf handlers can read the checked state, and (b) the

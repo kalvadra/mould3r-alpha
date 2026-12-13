@@ -6,7 +6,7 @@
 // InjectionPointDialog — modal prompt for adding or editing a single
 // injection point on a fixture. Captures the four fields the FixtureEditor
 // surfaces in its sidebar list: a free-text label and an X / Y / Z position
-// in millimetres relative to the fixture origin.
+// in millimetres about the scene origin (not relative to the mould halves).
 //
 // Doubles as the "Edit" dialog: pass an `initial` value through the
 // constructor to pre-populate every field. Title is configurable so the

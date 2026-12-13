@@ -135,6 +135,24 @@ public:
     // can't change while Preview is showing — syncing on entry is enough).
     void SetGridSettings(const GridSettings& s);
 
+    // The loaded machine's injection-unit limits, for the machine checks:
+    // the shot volume against the unit's shot capacity (Information card:
+    // amber from 80 %, red over 100 %, and a pop-up after Generate Mould) and
+    // the pressure a flow run needs against the unit's maximum (2.5D and 3D
+    // cards: a NEAR / OVER MACHINE PRESSURE line). MainFrame pushes them
+    // whenever the machine changes; a figure of 0 (no machine, no injection
+    // unit, or not given in its file) isn't checked. A new maximum pressure
+    // also fills both flow cards' "Max inj. pressure" fields (the solver's
+    // limit), which the user can still override until the machine changes;
+    // with none, they go back to the 150 MPa default.
+    struct MachineLimits
+    {
+        wxString unitName;                 // the injection unit's name (messages)
+        double   maxShotVolumeMm3 = 0.0;
+        double   maxPressureMPa = 0.0;
+    };
+    void SetMachineLimits(const MachineLimits& limits);
+
     // Rescan the material library (built-ins + Materials/ folders) and refill
     // the Physical Setup dropdowns, keeping the current selections when they
     // still exist. Call after a material has been added to the library.
@@ -728,6 +746,24 @@ private:
     std::vector<std::vector<unsigned int>> m_halfMeshIdx;
     bool                                m_hasShot = false;
     double                              m_shotVolumeMm3 = 0.0;
+
+    // ---- Machine checks (see SetMachineLimits) ----------------------------
+    MachineLimits m_machineLimits;
+    // The shot volume against the unit's capacity: 0 fine or unknown, 1 near
+    // (80-100 %), 2 over (> 100 %); pct = the shot's share of the capacity.
+    int  ShotCapacityLevel(double* pct = nullptr) const;
+    // The Information card's Shot Volume figure + its capacity line / colour.
+    void UpdateShotVolumeLabels();
+    // The pop-up after a Generate Mould whose shot is near or over capacity.
+    void NotifyShotCapacity();
+    // A flow run's required pressure against the unit's maximum: 0 fine or
+    // unknown, 1 near (>= 80 %), 2 over (> 100 %). `line` is the verdict line
+    // for the card, `caution` the explanation for its Details. `limitedAtMPa`:
+    // the solver's pressure limit when the run hit it (else 0) — a fill held
+    // at a limit of the machine's maximum or more needed more than the machine
+    // gives, so it's over whatever the peak reads.
+    int  MachinePressureCheck(double requiredMPa, double limitedAtMPa,
+                              wxString& line, wxString& caution) const;
 
     // The Cast Shot Body (augmented shot) retained for base generation: the
     // standard shot plus vents, scaled inserts and ejector pins. Empty when the

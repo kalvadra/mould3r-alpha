@@ -1164,6 +1164,11 @@ void PreviewPanel::SetData(const std::vector<FileImporter::MeshData>& halves,
     // book page may not have a valid drawable yet.
     m_dataDirty = true;
     FlushIfDirty();
+
+    // Shot near / over the injection unit's capacity: say so once the
+    // generation has finished (the figure is coloured either way).
+    if (ShotCapacityLevel() > 0)
+        CallAfter([this] { NotifyShotCapacity(); });
 }
 
 // ---------------------------------------------------------------------------
@@ -1542,7 +1547,8 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
             "The machine's injection-pressure limit. If the fill needs more, the "
             "machine switches to pressure control and the fill slows; a fill that "
             "stalls (the frozen layer closing a gate or thin section) is reported "
-            "as a short shot.");
+            "as a short shot. Filled from the loaded machine's injection unit; you "
+            "can type another value, which stands until the machine changes.");
         m_flowThermalCheck = new wxCheckBox(body, wxID_ANY, "Thermal (frozen layer)");
         m_flowThermalCheck->SetValue(true);
         m_flowThermalCheck->SetForegroundColour(Style::TextPrimary);
@@ -1612,7 +1618,8 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
         m_flow3dMaxPressureCtrl = AddFieldRow(body, bs, "Max inj. pressure:", "150", "MPa");
         m_flow3dMaxPressureCtrl->SetToolTip(
             "The machine's injection-pressure limit. If the fill needs more, the machine holds "
-            "this pressure and the fill slows.");
+            "this pressure and the fill slows. Filled from the loaded machine's injection unit; "
+            "you can type another value, which stands until the machine changes.");
 
         m_flow3dFullShotCheck = new wxCheckBox(body, wxID_ANY, "Simulate full shot volume");
         m_flow3dFullShotCheck->SetForegroundColour(Style::TextPrimary);
@@ -1864,29 +1871,75 @@ wxPanel* PreviewPanel::BuildInfoPanel(wxWindow* parent)
 }
 
 // ---------------------------------------------------------------------------
-// Fill the information panel's value labels from the current data.
+// Machine checks — the injection unit's shot capacity and maximum pressure.
 // ---------------------------------------------------------------------------
-void PreviewPanel::UpdateInfoPanel()
+namespace
+{
+    const wxColour kMachineAmber(0xE0, 0x9B, 0x20);   // the cards' warning colour
+    const wxColour kMachineRed(0xD0, 0x46, 0x46);     // ...and their fail colour
+    constexpr double kMachineNearPct = 80.0;          // "near" from here; "over" past 100 %
+}
+
+void PreviewPanel::SetMachineLimits(const MachineLimits& limits)
+{
+    // The flow cards' solver limit follows the machine — only when the
+    // machine's figure changes (this is called on every window activation),
+    // so a value typed in afterwards stands until then.
+    if (limits.maxPressureMPa != m_machineLimits.maxPressureMPa)
+    {
+        const wxString value = limits.maxPressureMPa > 0.0
+            ? wxString::Format("%g", limits.maxPressureMPa) : wxString("150");
+        for (wxTextCtrl* f : { m_flowMaxPressureCtrl, m_flow3dMaxPressureCtrl })
+            if (f) f->ChangeValue(value);
+    }
+    m_machineLimits = limits;
+    // Re-judge the shot already shown against the new machine (no pop-up: the
+    // pop-up belongs to generating). Flow verdicts stay as run.
+    UpdateShotVolumeLabels();
+    if (m_infoPanel) m_infoPanel->Layout();
+}
+
+int PreviewPanel::ShotCapacityLevel(double* pct) const
+{
+    if (pct) *pct = 0.0;
+    if (!m_hasShot || m_shotVolumeMm3 <= 0.0 || m_machineLimits.maxShotVolumeMm3 <= 0.0) return 0;
+    const double p = 100.0 * m_shotVolumeMm3 / m_machineLimits.maxShotVolumeMm3;
+    if (pct) *pct = p;
+    return p > 100.0 ? 2 : p >= kMachineNearPct ? 1 : 0;
+}
+
+void PreviewPanel::UpdateShotVolumeLabels()
 {
     // 1 cm³ = 1000 mm³; 1 in³ = 16387.064 mm³.
     const double cm3 = m_shotVolumeMm3 / 1000.0;
     const double in3 = m_shotVolumeMm3 / 16387.064;
+    // \xC2\xB3 is UTF-8 for the superscript-three; build via FromUTF8 so it
+    // renders regardless of source-file encoding.
+    const wxString cm3u = wxString::FromUTF8("cm\xC2\xB3");
+    double pct = 0.0;
+    const int level = ShotCapacityLevel(&pct);
 
     if (m_volPrimary)
     {
         if (m_hasShot)
         {
-            // \xC2\xB3 is UTF-8 for the superscript-three; build via FromUTF8
-            // so it renders regardless of source-file encoding.
-            const wxString cm3u = wxString::FromUTF8("cm\xC2\xB3");
             m_volPrimary->SetLabel(wxString::Format("%.3f ", cm3) + cm3u);
-            m_volPrimary->SetForegroundColour(Style::TextPrimary);
+            m_volPrimary->SetForegroundColour(level == 2 ? kMachineRed
+                                            : level == 1 ? kMachineAmber : Style::TextPrimary);
+            if (m_machineLimits.maxShotVolumeMm3 > 0.0)
+                m_volPrimary->SetToolTip(m_machineLimits.unitName + wxString::Format(" holds %.3f ",
+                    m_machineLimits.maxShotVolumeMm3 / 1000.0) + cm3u + " a shot. The figure turns amber "
+                    "from 80% of that and red over it.");
+            else
+                m_volPrimary->UnsetToolTip();
         }
         else
         {
             m_volPrimary->SetLabel("No shot model");
             m_volPrimary->SetForegroundColour(Style::TextMuted);
+            m_volPrimary->UnsetToolTip();
         }
+        m_volPrimary->Refresh();
     }
 
     if (m_volSecondary)
@@ -1894,13 +1947,91 @@ void PreviewPanel::UpdateInfoPanel()
         if (m_hasShot)
         {
             const wxString in3u = wxString::FromUTF8("in\xC2\xB3");
-            m_volSecondary->SetLabel(wxString::Format("%.4f ", in3) + in3u);
+            wxString text = wxString::Format("%.4f ", in3) + in3u;
+            // The share of the injection unit's capacity, when known.
+            if (m_machineLimits.maxShotVolumeMm3 > 0.0)
+                text << wxString::FromUTF8("  \xC2\xB7  ") << wxString::Format("%.0f%% of shot capacity", pct);
+            m_volSecondary->SetLabel(text);
+            m_volSecondary->SetForegroundColour(level == 2 ? kMachineRed
+                                              : level == 1 ? kMachineAmber : Style::TextMuted);
         }
         else
         {
             m_volSecondary->SetLabel(wxEmptyString);
         }
+        m_volSecondary->Refresh();
     }
+}
+
+void PreviewPanel::NotifyShotCapacity()
+{
+    double pct = 0.0;
+    const int level = ShotCapacityLevel(&pct);
+    if (level == 0) return;
+    const wxString cm3u = wxString::FromUTF8("cm\xC2\xB3");
+    const wxString need = wxString::Format("%.3f ", m_shotVolumeMm3 / 1000.0) + cm3u;
+    const wxString cap = wxString::Format("%.3f ", m_machineLimits.maxShotVolumeMm3 / 1000.0) + cm3u;
+    wxString msg;
+    if (level == 2)
+        msg = "This shot exceeds the injection unit's shot capacity.\n\n"
+              "The shot needs " + need + "; " + m_machineLimits.unitName + " holds at most " + cap +
+              wxString::Format(" (%.0f%%). It can't be filled in a single shot on this machine: make the "
+                               "parts or the feed system smaller, or use a larger injection unit.", pct);
+    else
+        msg = "This shot is near the injection unit's shot capacity.\n\n"
+              "The shot needs " + need + " of the " + cap + " " + m_machineLimits.unitName +
+              wxString::Format(" holds (%.0f%%). There's little margin for a cushion or for "
+                               "variation in the shot size.", pct);
+    wxMessageBox(msg, "Shot Capacity", wxOK | (level == 2 ? wxICON_ERROR : wxICON_WARNING), this);
+}
+
+int PreviewPanel::MachinePressureCheck(double requiredMPa, double limitedAtMPa,
+                                       wxString& line, wxString& caution) const
+{
+    line.clear();
+    caution.clear();
+    const double maxMPa = m_machineLimits.maxPressureMPa;
+    if (maxMPa <= 0.0 || requiredMPa <= 0.0) return 0;
+    const double pct = 100.0 * requiredMPa / maxMPa;
+    // Held at a limit of the machine's maximum (or above): the fill wanted
+    // more than the unit can give, and slowed (or fell short) instead.
+    if (limitedAtMPa > 0.0 && limitedAtMPa >= maxMPa * 0.999)
+    {
+        line = "OVER MACHINE PRESSURE (AT LIMIT)";
+        caution = "Exceeds the injection unit's maximum pressure: the fill needed more than the " +
+                  wxString::Format("%.1f MPa ", maxMPa) + m_machineLimits.unitName +
+                  " delivers, so it was held at that limit and slowed. This mould won't fill as "
+                  "intended on this machine. Lower the pressure it needs (a slower fill, a hotter "
+                  "melt, shorter flow paths, larger runners and gates) or use a stronger unit.";
+        return 2;
+    }
+    const wxString figures = wxString::Format("%.1f MPa needed; ", requiredMPa) + m_machineLimits.unitName +
+                             wxString::Format(" delivers at most %.1f MPa (%.0f%%)", maxMPa, pct);
+    if (pct > 100.0)
+    {
+        line = wxString::Format("OVER MACHINE PRESSURE (%.0f%%)", pct);
+        caution = "Exceeds the injection unit's maximum pressure: " + figures +
+                  ". This mould won't fill as set up on this machine. Lower the pressure it needs "
+                  "(a slower fill, a hotter melt, shorter flow paths, larger runners and gates) or use a "
+                  "stronger unit.";
+        return 2;
+    }
+    if (pct >= kMachineNearPct)
+    {
+        line = wxString::Format("NEAR MACHINE PRESSURE (%.0f%%)", pct);
+        caution = "Near the injection unit's maximum pressure: " + figures +
+                  ". Little margin is left for viscosity variation or a colder mould.";
+        return 1;
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Fill the information panel's value labels from the current data.
+// ---------------------------------------------------------------------------
+void PreviewPanel::UpdateInfoPanel()
+{
+    UpdateShotVolumeLabels();
 
     if (m_draftStatus)
     {
@@ -3764,6 +3895,33 @@ void PreviewPanel::RunFlowCheck()
         if (m_debugModeChoice->GetSelection() <= 0)
             m_debugModeChoice->SetSelection(m_hasFill ? 7 : (haveMidplanes ? 6 : 5));   // fill time / midplane / network
         UpdateDraftOverlay();
+    }
+
+    // Machine check: the pressure this run needed (the fill's peak at the
+    // inlet, or the packing pressure if higher; the feed solve's inlet
+    // pressure when only the feed system ran) against the injection unit.
+    if (m_flowStatus)
+    {
+        double requiredMPa = 0.0;
+        if (fillRan)
+        {
+            if (m_hasFill && (fr.complete || fr.shortShot))
+                requiredMPa = std::max((double)fr.peakInletPressureMPa,
+                                       fr.pack.ran ? (double)fr.pack.packPressureMPa : 0.0);
+        }
+        else if (m_hasFeedSolve && net.inletNode >= 0)
+            requiredMPa = fs.inletPressureMPa;
+        wxString line, caution;
+        const double limitedAt = (fillRan && m_hasFill && fr.pressureLimited) ? maxInjMPa : 0.0;
+        const int level = MachinePressureCheck(requiredMPa, limitedAt, line, caution);
+        if (level > 0)
+        {
+            m_flowStatus->SetLabel(m_flowStatus->GetLabel() + "\n" + line);
+            if (level == 2 || m_flowStatus->GetForegroundColour() != kMachineRed)
+                m_flowStatus->SetForegroundColour(level == 2 ? kMachineRed : kMachineAmber);
+            runCautions.insert(runCautions.begin(), caution);
+            if (m_infoPanel) m_infoPanel->Layout();
+        }
     }
 
     // The numbers behind the card, for its Details window.

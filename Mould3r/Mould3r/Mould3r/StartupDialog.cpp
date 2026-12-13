@@ -267,7 +267,14 @@ StartupDialog::StartupDialog(wxWindow* parent, const MachineConfiguration* machi
     previewInner->AddSpacer(10);
 
     previewPanel->SetSizer(previewInner);
-    main->Add(previewPanel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
+
+    // The card and, beside it, the selected fixture's links (fixed width).
+    m_linksBox = new LinksBox(contentPanel);
+    m_linksBox->SetMinSize(wxSize(290, -1));
+    auto* previewRow = new wxBoxSizer(wxHORIZONTAL);
+    previewRow->Add(previewPanel, 1, wxEXPAND);
+    previewRow->Add(m_linksBox, 0, wxEXPAND | wxLEFT, 10);
+    main->Add(previewRow, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 14);
 
     // ---- Buttons ----------------------------------------------------------
     auto* btnSizer = new wxBoxSizer(wxHORIZONTAL);
@@ -780,6 +787,16 @@ void StartupDialog::RefreshPreview()
     {
         m_lblModelA->SetLabel("Mould Half A: —");
         m_lblModelB->SetLabel("Mould Half B: —");
+    }
+
+    if (m_linksBox)
+    {
+        if (m_fixture.kind != FixtureKind::Library)
+            m_linksBox->ShowMessage("Built-in fixture: no links.");
+        else if (m_fixture.IsValid())
+            m_linksBox->SetLinks(m_fixture.links);
+        else
+            m_linksBox->ShowMessage(wxString::FromUTF8("\xE2\x80\x94"));
     }
     Layout();
 }

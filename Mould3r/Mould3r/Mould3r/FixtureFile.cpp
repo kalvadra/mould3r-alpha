@@ -246,6 +246,11 @@ bool FixtureFile::Load(const std::string& path,
                 out.topInjection = TopInjectionFromKey(value);
             else if (key == "manufacturer")
                 out.manufacturer = value;
+            else if (key == "link")
+            {
+                SourceLink l;
+                if (SourceLinks::Parse(value, l)) out.links.push_back(std::move(l));
+            }
         }
         else if (currentSection == Section::InjectionPoint && hasPending)
         {
@@ -402,6 +407,7 @@ bool FixtureFile::Save(const std::string& path,
         file << "allow_perimeter_injection = true\n";
     if (def.topInjection != TopInjection::Off)
         file << "top_injection = " << TopInjectionKey(def.topInjection) << "\n";
+    file << SourceLinks::Lines(def.links, /*blankWhenNone=*/false);
 
     // Write each injection point as its own numbered section
     for (int i = 0; i < (int)def.injectionPoints.size(); ++i)

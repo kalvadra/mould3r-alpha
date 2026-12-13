@@ -77,6 +77,7 @@ private:
     wxStaticText* m_lblMaker = nullptr;
     wxStaticText* m_lblModelA = nullptr;
     wxStaticText* m_lblModelB = nullptr;
+    class LinksBox* m_linksBox = nullptr;   // the selected fixture's links, beside the card
 
     std::optional<MachineConfiguration> m_machine;   // see the constructor
 

@@ -726,6 +726,22 @@ void PreviewPanel::Run3DFlow()
     }
     else
         verdict << "\n" << Count((double)V.stats.tets) << " ELEMENTS";
+
+    // Machine check: the pressure the run needed (inlet peak, or the packing
+    // pressure if higher) against the injection unit's maximum.
+    {
+        const double requiredMPa = std::max(F.maxInletMPa, F.pack.ran ? F.pack.packPressureMPa : 0.0);
+        wxString line, caution;
+        const int level = MachinePressureCheck(requiredMPa, F.pressureLimited ? maxP : 0.0, line, caution);
+        if (level > 0)
+        {
+            verdict << "\n" << line;
+            if (level == 2) colour = kRed;
+            else if (colour != kRed) colour = kAmber;
+            // Listed with the run's other cautions in the Details window.
+            m_fill3d.warnings.insert(m_fill3d.warnings.begin(), std::string(caution.utf8_str()));
+        }
+    }
     publish(verdict, colour);
 
     // Show it: only the shot (the mesh draws in its place), 3D fill time,

@@ -52,6 +52,7 @@
 #include "WindowEffects.h"     // DWM corner rounding for the main frame
 #include "MaterialFile.h"      // Materials menu: library folder location
 #include "MachineDialogs.h"    // Machine menu: Select / Configure Machine; MachineText
+#include "MachinePartDialogs.h" // Machine menu: Injection Units / Clamps / Ejection Systems
 #include "style.h"
 
 // ---------------------------------------------------------------------------
@@ -500,6 +501,7 @@ MainFrame::MainFrame(const FixtureDefinition& fixture)
     Bind(wxEVT_MENU, &MainFrame::OnChangeFixture, this, ID_ChangeFixture);
     Bind(wxEVT_MENU, &MainFrame::OnSelectMachine, this, ID_SelectMachine);
     Bind(wxEVT_MENU, &MainFrame::OnConfigureMachine, this, ID_ConfigureMachine);
+    Bind(wxEVT_MENU, &MainFrame::OnManageMachineParts, this, ID_ManageInjectionUnits, ID_ManageEjection);
     Bind(wxEVT_MENU, &MainFrame::OnEditFixture, this, ID_EditFixture);
     Bind(wxEVT_UPDATE_UI, &MainFrame::OnUpdateEditFixture, this, ID_EditFixture);
     Bind(wxEVT_MENU, &MainFrame::OnSaveProject, this, ID_SaveProject);
@@ -719,6 +721,7 @@ MainFrame::MainFrame(const FixtureDefinition& fixture)
 
     // ---- Preview page: the embedded preview perspective --------------------
     m_previewPanel = new PreviewPanel(m_book);
+    PushMachineLimitsToPreview();   // a machine loaded while the ribbon was built
     // A results window's "Open View" can be pressed from any perspective.
     m_previewPanel->onShowRequested = [this] { SetPerspective(Perspective::Preview); };
 
@@ -1130,6 +1133,10 @@ wxMenuBar* MainFrame::BuildPrepareMenuBar()
     auto* machineMenu = new wxMenu();
     machineMenu->Append(ID_SelectMachine, "Select Machine...");
     machineMenu->Append(ID_ConfigureMachine, "Configure Machine...");
+    machineMenu->AppendSeparator();
+    machineMenu->Append(ID_ManageInjectionUnits, "Injection Units...");
+    machineMenu->Append(ID_ManageClamps, "Clamps...");
+    machineMenu->Append(ID_ManageEjection, "Ejection Systems...");
     menuBar->Append(machineMenu, "&Machine");
 
     // Grid menu — edit the ground-plane grid's shape, size and spacing.
@@ -1816,8 +1823,22 @@ void MainFrame::RefreshMachine()
     LoadMachine(cfg, /*interactive=*/false);
 }
 
+void MainFrame::PushMachineLimitsToPreview()
+{
+    if (!m_previewPanel) return;
+    PreviewPanel::MachineLimits lim;
+    if (const InjectionUnit* u = GetMachineInjectionUnit())
+    {
+        lim.unitName = u->name.empty() ? wxString("the injection unit") : wxString::FromUTF8(u->name.c_str());
+        if (u->maxVolumeCm3)   lim.maxShotVolumeMm3 = *u->maxVolumeCm3 * 1000.0;   // cm3 -> mm3
+        if (u->maxPressureMPa) lim.maxPressureMPa = *u->maxPressureMPa;
+    }
+    m_previewPanel->SetMachineLimits(lim);
+}
+
 void MainFrame::UpdateMachineDisplay()
 {
+    PushMachineLimitsToPreview();   // every machine change lands here
     if (!m_machineLabel || !m_machineField) return;
     wxString tip;
     if (!m_hasMachine)
@@ -1954,10 +1975,35 @@ void MainFrame::OnConfigureMachine(wxCommandEvent&)
     if (!seed.path.empty() && !std::filesystem::exists(seed.path, ec))
         seed.path.clear();
     MachineConfigDialog dlg(this, seed);
-    if (dlg.ShowModal() != wxID_OK) return;
+    if (dlg.ShowModal() != wxID_OK)
+    {
+        // Parts edited through "Manage..." are on disk whatever happened to
+        // the machine: pick them up for the loaded one.
+        if (dlg.PartsChanged()) RefreshMachine();
+        return;
+    }
     const bool changed = IsMachineChange(dlg.GetConfiguration());
     LoadMachine(dlg.GetConfiguration(), /*interactive=*/true);
     if (changed) OfferRecommendedFixture();
+}
+
+void MainFrame::OnManageMachineParts(wxCommandEvent& evt)
+{
+    MachinePartKind kind = MachinePartKind::InjectionUnit;
+    std::string ref = m_hasMachine ? m_machine.injectionUnit : std::string();
+    if (evt.GetId() == ID_ManageClamps)
+    {
+        kind = MachinePartKind::Clamp;
+        ref = m_hasMachine ? m_machine.clamp : std::string();
+    }
+    else if (evt.GetId() == ID_ManageEjection)
+    {
+        kind = MachinePartKind::Ejection;
+        ref = m_hasMachine ? m_machine.ejection : std::string();
+    }
+    MachinePartsDialog dlg(this, kind, ref);
+    dlg.ShowModal();
+    if (dlg.Changed()) RefreshMachine();   // the loaded machine's figures / pins may have changed
 }
 
 bool MainFrame::IsMachineChange(const MachineConfiguration& cfg) const
@@ -4277,15 +4323,17 @@ void MainFrame::OnSaveProject(wxCommandEvent&)
         data.vents.push_back(pv);
     }
 
-    // Ejectors — just the world-space placement point. Sticky-placement
-    // (parent tracking) isn't wired up for ejectors yet; if it's added
-    // later the corresponding fields will be populated on ProjectEjectorData.
+    // Ejectors — the placement point plus the owning part (a free pin on a
+    // part follows it; see EjectorFeature::parentIndex).
     for (const auto& ef : m_canvas->GetEjectors())
     {
         ProjectEjectorData pe;
         pe.point = ef.point;
         pe.siteAnchored = ef.siteAnchored;
         pe.baseY = ef.baseY;
+        pe.hasParent = true;
+        pe.parentIndex = ef.parentIndex;
+        pe.localPos = ef.localPos;
         data.ejectors.push_back(pe);
     }
 
@@ -4566,7 +4614,8 @@ void MainFrame::OnLoadProject(wxCommandEvent&)
     // RebuildEjectorSolids (called via RebuildAllFeatures below) which
     // reads them out of the now-populated UI fields.
     for (const auto& ej : data.ejectors)
-        m_canvas->RestoreEjector(ej.point, ej.siteAnchored, ej.baseY);
+        m_canvas->RestoreEjector(ej.point, ej.siteAnchored, ej.baseY,
+                                 ej.hasParent, ej.parentIndex, ej.localPos);
 
     // ---- Restore indexers ---------------------------------------------------
     // Radius / Extra Tolerance come from data.params and are applied by
@@ -4773,11 +4822,16 @@ void MainFrame::ApplyFixtureDefaults(const FixtureDefinition& def)
     setLen(m_ejectorLength, def.ejectorDefaults.length);
 
     // ---- Grid ---------------------------------------------------------------
-    // Start from the current grid settings and override only the fields the
-    // fixture specifies (presence-driven, like the feature defaults above), so
-    // a fixture silent on the grid — or one predating [grid_defaults] — leaves
-    // the live grid untouched. Then push to the canvas so it re-renders.
+    // Start from the DEFAULT grid (GridSettings{}), not the live one, and
+    // override only the fields the fixture specifies. Unlike the feature
+    // fields above, the grid belongs to the fixture: carrying the live grid
+    // over would let one fixture's [grid_defaults] stick to every fixture
+    // loaded after it. So a fixture silent on the grid — or one predating
+    // [grid_defaults] — gets the default grid back, and a Grid Settings edit
+    // lasts until the next fixture load. Then push to the canvas so it
+    // re-renders (Preview / Casting pick it up on entry).
     {
+        m_gridSettings = GridSettings{};
         const GridDefaults& g = def.gridDefaults;
         if (g.shape)
             m_gridSettings.shape = (*g.shape == "circular")

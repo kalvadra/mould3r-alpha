@@ -1056,7 +1056,12 @@ public:
     // the end of the load to materialise GPU resources for every restored
     // feature in one pass.
     // `siteAnchored` / `baseY`: a machine-site pin (see EjectorFeature).
-    void RestoreEjector(const glm::vec3& point, bool siteAnchored = false, float baseY = 0.0f);
+    // `parentIndex` / `localPos`: its owning part (-1 = none). With
+    // hasParent false (a project saved before ejectors had owners) a free pin's
+    // owner is worked out from where it sits (EjectorOwnerAt).
+    void RestoreEjector(const glm::vec3& point, bool siteAnchored = false, float baseY = 0.0f,
+                        bool hasParent = false, int parentIndex = -1,
+                        const glm::vec3& localPos = glm::vec3(0.0f));
 
     // Restore an indexer during project load. Same batching convention as
     // RestoreEjector — no rebuild here, RebuildAllFeatures() at the end.
@@ -1395,7 +1400,57 @@ private:
     // patterning so features track their parent objects automatically.
     void ReanchorVent(VentInstance& vi);
     void ReanchorGate(GateFeature& gf);
+    void ReanchorEjector(EjectorFeature& ef);
+    // Updates everything that depends on the given objects after they changed
+    // (transform, pattern, ...): their vents, gates, inserts and free ejectors
+    // re-anchor, machine-site pins re-fit, and a DIRECT-INJECTION sprue is
+    // re-placed (its contact may have moved), which cascades to runners and
+    // gates (RebuildFeedFrom).
     void ReanchorFeaturesForObjects(const std::vector<int>& objIndices);
+
+    // The part a free ejector at `p` sits on: the first surface a short
+    // vertical probe through p meets, within ~0.5 mm. -1 when p isn't on a
+    // part (a pin on a channel, or in the air) — such a pin stays unowned.
+    int  EjectorOwnerAt(const glm::vec3& p);
+    // Set what a free pin belongs to from its current point: a feed channel it
+    // sits on (sprue parting point / runner / gate sub-runner — it sticks to
+    // the path) first, else the part it sits on, else nothing. Site pins:
+    // nothing (their XZ is the machine's).
+    void AssignEjectorOwner(EjectorFeature& ef);
+
+    // ---- Ejectors on feed channels (EjectorFeature::pathKind) ---------------
+    // Give every runner / gate a unique runtime uid (new ones, and copies).
+    void EnsureFeatureUids();
+    // A channel's centreline (runner, or gate sub-runner, by uid); false when
+    // it no longer exists or has no path yet.
+    bool ChannelPolyline(EjectorFeature::Channel kind, uint64_t uid, std::vector<glm::vec3>& out) const;
+    // The channel `p` sits on, if any (see AssignEjectorOwner).
+    bool DeriveEjectorPath(EjectorFeature& ef);
+    // Re-place every path-attached pin on its channel (and settle pending
+    // attachments after a load); rebuilds the pins when any moved. Runs at the
+    // end of every gate rebuild, i.e. after any feed change has settled.
+    void UpdatePathEjectors();
+
+    // ---- Feed-system dependency order: Sprue -> Runners -> Gates -----------
+    // A change at one stage rebuilds that stage and everything downstream of
+    // it, never upstream: a gate edit rebuilds gates; a runner edit rebuilds
+    // runners and gates; a sprue change rebuilds all three. Runners follow the
+    // sprue (ComputeRunnerPath re-pins node[0] to the feed with a rigid shift);
+    // gates follow whatever feed element they're attached to (FollowGateFeed).
+    enum class FeedStage { Sprue, Runners, Gates };
+    void RebuildFeedFrom(FeedStage from);
+
+    // Gate feed attachment (see GateFeature::FeedAttach).
+    // LocateOnFeed: the feed element nearest p (XZ) — runner -1 = the sprue's
+    // parting point, else a runner index with t = arc-length fraction along
+    // its centreline. FeedPointAt: that element's point now (y = 0); false
+    // when it no longer exists. FollowGateFeed: re-place an unedited endpoint
+    // on its element (or the nearest feed when it has none); CaptureGateFeed:
+    // record the settled endpoint's element.
+    bool LocateOnFeed(const glm::vec3& p, int& runner, float& t) const;
+    bool FeedPointAt(int runner, float t, glm::vec3& out) const;
+    void FollowGateFeed(GateFeature& gf) const;
+    void CaptureGateFeed(GateFeature& gf) const;
 
     // Vent path computation and GPU upload
     VentPath         ComputeVentPath(const VentPoint& vp);
@@ -1462,12 +1517,10 @@ private:
     // transition.
     bool PickActivateInjectionPoint(int mouseX, int mouseY);
 
-    // Map a world-space point into fixture-local space (injection-point coords).
-    glm::vec3 WorldToFixtureLocal(const glm::vec3& world) const;
-
     // Unit inward normal (world XZ, y=0) of the fixture-perimeter edge nearest
-    // ptXZ, oriented toward the origin — the default sprue direction for a
-    // perimeter injection point (into the mould).
+    // ptXZ, oriented toward the outline's centre (corners: the two edges'
+    // normals averaged) — the default direction of an auto-placed radial
+    // sprue, fixed or perimeter point (into the mould).
     glm::vec2 InwardPerimeterNormal(const glm::vec2& ptXZ) const;
 
     // ---- Top-plane injection helpers ---------------------------------------
@@ -1475,8 +1528,8 @@ private:
     bool      InsideFixturePerimeter(const glm::vec2& xz) const;
     // World XZ pulled onto the outline when it lies outside it.
     glm::vec2 ClampToFixturePerimeter(const glm::vec2& xz) const;
-    // A top-plane injection point at world XZ (y = the fixture top), in
-    // fixture-local coordinates like every injection point. Axial, topPlane.
+    // A top-plane injection point at world XZ (y = the fixture top), in scene
+    // coordinates like every injection point. Axial, topPlane.
     InjectionPoint MakeTopPlaneInjectionPoint(const glm::vec2& xz, const char* label) const;
     // The mouse ray's hit on the top plane, when the camera is above it.
     bool      RayCastToTopPlane(int mouseX, int mouseY, glm::vec2& outXZ);
@@ -1536,8 +1589,16 @@ private:
     // World-space ray cast against imported objects (no mouse unprojection).
     // Fires from 'origin' along 'dir' up to 'maxDist' world units.
     // Returns true and fills outPos with the closest hit; outPos is undefined on miss.
+    // outObject, when given, receives the hit object's index in m_objects.
     bool RayCastWorldRay(const glm::vec3& origin, const glm::vec3& dir,
-        float maxDist, glm::vec3& outPos);
+        float maxDist, glm::vec3& outPos, int* outObject = nullptr);
+
+    // Generate Mould's flow-path check, run before any cutting: every moulded
+    // object (cavity) needs a route back to the sprue — the sprue injects it
+    // directly, or at least one gate belongs to it — and a sprue must be
+    // placed at all. When something's missing, warns and lets the user
+    // generate anyway. Returns false only when the user cancels.
+    bool ConfirmFlowPathComplete();
 
     // Sprue path GPU upload
     void RebuildSpruePathVBO();
@@ -2290,6 +2351,7 @@ private:
     // Pruned (PruneBodyStore) once no history entry refers to a uid.
     std::unordered_map<uint64_t, SceneObject> m_bodyStore;
     uint64_t m_nextBodyUid = 0;
+    uint64_t m_nextFeatureUid = 0;   // RunnerFeature / GateFeature uids (EnsureFeatureUids)
 
     // Give every body in the scene a unique, non-zero uid (also unique against
     // the store, so a copy of a since-deleted body can't be mistaken for it).

@@ -3,9 +3,13 @@
 #include <string>
 #include <vector>
 
+#include "SourceLinks.h"
+
 // ---------------------------------------------------------------------------
-// InjectionPoint — a sprue/gate location defined relative to the fixture
-// origin.  Two physical interpretations are supported:
+// InjectionPoint — a sprue/gate location in SCENE coordinates (mm, about the
+// scene origin — not relative to either mould half, so a half's
+// HalfTransform pose doesn't move it).  Two physical interpretations are
+// supported:
 //
 //   Radial  — material injected radially inward (e.g. a side gate on the
 //              parting line).
@@ -275,6 +279,11 @@ struct FixtureDefinition
     // The fixture picker lists fixtures that share the loaded machine's
     // manufacturer right after the machine's recommended fixtures.
     std::string manufacturer;
+
+    // Where to source the fixture or read about it: `link = Label | URL`
+    // lines in [fixture], in order (see SourceLinks.h). Shown in Select
+    // Fixture's Links box; edited in the Fixture Editor.
+    std::vector<SourceLink> links;
 
     // Which kind of fixture this is. Library (the default) uses the modelA /
     // modelB paths above; Parametric / Dynamic ignore them and generate box

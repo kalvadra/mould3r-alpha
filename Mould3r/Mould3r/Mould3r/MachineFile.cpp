@@ -229,6 +229,23 @@ namespace
     }
 
     std::string StemOf(const std::string& path) { return fs::path(path).stem().string(); }
+
+    // A `link` value: appended when it has an address (a blank line is the
+    // template's placeholder).
+    void ReadLink(const std::string& value, std::vector<SourceLink>& links)
+    {
+        SourceLink l;
+        if (SourceLinks::Parse(value, l)) links.push_back(std::move(l));
+    }
+
+    // The links block every element's template ends with.
+    std::string LinksBlock(const std::vector<SourceLink>& links)
+    {
+        return "\n"
+               "# Links: where to buy it or read about it, one \"link = Label | URL\"\n"
+               "# line each (the label is optional, e.g. just \"link = https://...\")\n" +
+               SourceLinks::Lines(links, true);
+    }
 }
 
 // ===========================================================================
@@ -247,6 +264,7 @@ bool InjectionUnitFile::Load(const std::string& path, InjectionUnit& out, std::s
             else if (key == "max_volume")      rd.Number(key, value, u.maxVolumeCm3);
             else if (key == "max_pressure")    rd.Number(key, value, u.maxPressureMPa);
             else if (key == "max_temperature") rd.Number(key, value, u.maxTemperatureC);
+            else if (key == "link")            ReadLink(value, u.links);
             else return false;
             return true;
         }, error, warnings);
@@ -277,7 +295,8 @@ bool InjectionUnitFile::Save(const std::string& path, const InjectionUnit& unit,
         "# Maximum injection pressure on the melt [MPa]\n"
         "max_pressure = " + FormatNumber(unit.maxPressureMPa) + "\n"
         "# Maximum melt temperature [" MF_DEGC "]\n"
-        "max_temperature = " + FormatNumber(unit.maxTemperatureC) + "\n";
+        "max_temperature = " + FormatNumber(unit.maxTemperatureC) + "\n" +
+        LinksBlock(unit.links);
     return WriteText(path, text, error);
 }
 
@@ -303,6 +322,7 @@ bool ClampFile::Load(const std::string& path, Clamp& out, std::string& error,
             if (key == "name")                    c.name = value;
             else if (key == "manufacturer")       c.manufacturer = value;
             else if (key == "max_clamp_force")    rd.Number(key, value, c.maxClampForceKN);
+            else if (key == "link")               ReadLink(value, c.links);
             else return false;
             return true;
         }, error, warnings);
@@ -329,7 +349,8 @@ bool ClampFile::Save(const std::string& path, const Clamp& clamp, std::string& e
         "manufacturer = " + clamp.manufacturer + "\n"
         "\n"
         "# Maximum clamp force [kN]\n"
-        "max_clamp_force = " + FormatNumber(clamp.maxClampForceKN) + "\n";
+        "max_clamp_force = " + FormatNumber(clamp.maxClampForceKN) + "\n" +
+        LinksBlock(clamp.links);
     return WriteText(path, text, error);
 }
 
@@ -361,6 +382,7 @@ bool ConfigurationFile::Load(const std::string& path, MachineConfiguration& out,
             {
                 if (!value.empty()) m.recommendedFixtures.push_back(value);   // blank = template line
             }
+            else if (key == "link")           ReadLink(value, m.links);
             else return false;
             return true;
         }, error, warnings);
@@ -404,7 +426,8 @@ bool ConfigurationFile::Save(const std::string& path, const MachineConfiguration
         "\n"
         "# Fixtures known to work well with this machine (.fixture files in\n"
         "# Fixtures), one line each; none = no recommendation\n" +
-        recommended;
+        recommended +
+        LinksBlock(m.links);
     return WriteText(path, text, error);
 }
 
@@ -536,6 +559,7 @@ bool EjectionFile::Load(const std::string& path, EjectionSystem& out, std::strin
             else if (key == "pin_diameters") rd.NumberList(key, value, s.pinDiametersMm);
             else if (key == "max_force")     rd.Number(key, value, s.maxForceKN);
             else if (key == "stroke")        rd.Number(key, value, s.strokeMm);
+            else if (key == "link")          ReadLink(value, s.links);
             else if (key == "plane_offset")
             {
                 rd.Number(key, value, s.planeOffsetMm);
@@ -597,6 +621,7 @@ bool EjectionFile::Save(const std::string& path, const EjectionSystem& ej, std::
         "# No pin lines = pins can go anywhere (no discrete pattern).\n";
     for (const EjectionSystem::PinLocation& p : ej.pinLocations)
         text += "pin = " + FormatNumber(p.x) + ", " + FormatNumber(p.z) + "\n";
+    text += LinksBlock(ej.links);
     return WriteText(path, text, error);
 }
 

@@ -266,6 +266,11 @@ private:
     void OnCreateFixture(wxCommandEvent&);
     void OnChangeFixture(wxCommandEvent&);
 
+    // Hand the injection unit's shot capacity and maximum pressure to the
+    // Preview panel's machine checks (PreviewPanel::SetMachineLimits). Called
+    // whenever the machine display updates, and once the panel exists.
+    void PushMachineLimitsToPreview();
+
     // Machine menu. Select opens MachineSelectDialog (the saved machines,
     // Machines/Configurations/*.mach); Configure opens MachineConfigDialog on
     // the loaded machine, or on a new one when none is loaded. Both end in
@@ -273,6 +278,11 @@ private:
     // machine there), in ClearMachine.
     void OnSelectMachine(wxCommandEvent&);
     void OnConfigureMachine(wxCommandEvent&);
+
+    // Machine > Injection Units... / Clamps... / Ejection Systems...: the part
+    // library managers (MachinePartsDialog), opened on the loaded machine's
+    // part. Changes re-resolve the loaded machine (RefreshMachine).
+    void OnManageMachineParts(wxCommandEvent&);
 
     // Unload the machine: no parts, no limits (GetMachine* return null), the
     // ribbon reads "No machine loaded", and the next session starts without
@@ -714,8 +724,8 @@ private:
     // Parting Behavior: detect nearly-orphaned (cross-parting-plane) part
     // cavities on Generate Mould and offer to combine them into one half.
     // Toggled from the Parting Behavior menu; read via
-    // IsNearlyOrphanDetectionEnabled(). Default on.
-    bool m_partingNearlyOrphan = true;
+    // IsNearlyOrphanDetectionEnabled(). Default off (opt-in from the menu).
+    bool m_partingNearlyOrphan = false;
 
     // Minimum region volume in mm^3 (see GetPartingMinRegionVolume). Default
     // 0.01 (small enough for practically any part; excludes only sub-sliver
@@ -929,6 +939,9 @@ private:
         ID_MaterialAddMould,
         ID_MaterialOpenFolder,
         ID_MaterialReload,
-        ID_DevTetMeshTest
+        ID_DevTetMeshTest,
+        ID_ManageInjectionUnits,   // Machine menu: the part managers
+        ID_ManageClamps,
+        ID_ManageEjection
     };
 };

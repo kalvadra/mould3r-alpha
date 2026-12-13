@@ -114,11 +114,10 @@ struct ProjectVentData
     std::vector<ProjectPathNode> nodes;
 };
 
-// Ejectors carry only a world-space point at present — no normal (none of the
-// snap surfaces share a normal concept), no parent association (sticky
-// placement isn't wired up for ejectors yet, mirroring how the feature
-// shipped). Diameter and length are global UI parameters and live on
-// ProjectParameters, exactly like the other geometry features.
+// Ejectors carry a world-space point (no normal — none of the snap surfaces
+// share a normal concept) and, since Dec 2026, their owning part (see
+// EjectorFeature::parentIndex). Diameter and length are global UI parameters
+// and live on ProjectParameters, exactly like the other geometry features.
 struct ProjectEjectorData
 {
     glm::vec3 point{ 0.0f };
@@ -126,6 +125,13 @@ struct ProjectEjectorData
     // `point` (see EjectorFeature). Written only when set; absent = a free pin.
     bool  siteAnchored = false;
     float baseY = 0.0f;
+    // Owning part: parentIndex into ProjectData::objects (-1 = none) and the
+    // pin tip in that part's model space. hasParent is false for a file saved
+    // before ejectors had owners (no parentIndex key) — the load then works
+    // the owner out from where the pin sits.
+    bool      hasParent = false;
+    int       parentIndex = -1;
+    glm::vec3 localPos{ 0.0f };
 };
 
 // Indexers (Aug 2026) carry only a world-space point, always on y=0 — no

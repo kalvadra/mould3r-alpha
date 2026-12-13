@@ -30,6 +30,7 @@
 #include "TranslateDialog.h"   // OnToolMove
 #include "TransformPanel.h"    // Move / Rotate / Scale live side panel
 #include "CanvasToast.h"      // bottom-centre hint pill
+#include "MachineDialogs.h"    // LinksEditDialog — the ribbon's Links button
 #include "style.h"
 
 // ---------------------------------------------------------------------------
@@ -334,7 +335,7 @@ wxWindow* FixtureEditor::BuildTopRibbon(wxWindow* parent)
 {
     // Layout (single horizontal sizer at the outer level):
     //   [Cell A vertical]  [spacer]  [Cell B vertical]  [spacer]  [Manufacturer]
-    //   [100px gap]   [Save Fixture]
+    //   [spacer]  [Links]   [100px gap]   [Save Fixture]
     //
     // Each cell stacks vertically:
     //   MOULD HALF A
@@ -450,6 +451,28 @@ wxWindow* FixtureEditor::BuildTopRibbon(wxWindow* parent)
         cellCol->Add(m_manufacturerCtrl, 0);
 
         pickerRow->Add(cellCol, 0, wxALIGN_CENTER_VERTICAL);
+    }
+    pickerRow->AddSpacer(16);
+
+    // Links cell: a button opening Edit Links (where to buy the fixture or
+    // read about it). Its label carries the count.
+    {
+        auto* cellCol = new wxBoxSizer(wxVERTICAL);
+        auto* lbl = new wxStaticText(ribbon, wxID_ANY, "LINKS");
+        lbl->SetForegroundColour(Style::TextPrimary);
+        lbl->SetFont(kLabelFont);
+        cellCol->Add(lbl, 0, wxBOTTOM | wxLEFT, 2);
+
+        m_btnLinks = new RoundedButton(ribbon, wxID_ANY, "Add Links...",
+            wxDefaultPosition, wxSize(110, 28), wxBORDER_NONE);
+        m_btnLinks->SetBackgroundColour(Style::BtnSecondary);
+        m_btnLinks->SetForegroundColour(*wxWHITE);
+        m_btnLinks->SetFont(kSelectFont);
+        m_btnLinks->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnEditLinks(); });
+        cellCol->Add(m_btnLinks, 0);
+
+        pickerRow->Add(cellCol, 0, wxALIGN_CENTER_VERTICAL);
+        UpdateLinksButton();
     }
 
     // Outer: pickerRow takes the bulk, fixed 100px gap, then Save Fixture
@@ -2044,6 +2067,33 @@ void FixtureEditor::OnSelectModelB(wxCommandEvent&)
 // before BuildCanvasArea — if Bind fired during construction for any
 // reason, the canvas pointer wouldn't be live yet.
 // ---------------------------------------------------------------------------
+void FixtureEditor::OnEditLinks()
+{
+    LinksEditDialog dlg(this, "this fixture", m_links);
+    if (dlg.ShowModal() != wxID_OK) return;
+    m_links = dlg.GetLinks();
+    UpdateLinksButton();
+}
+
+void FixtureEditor::UpdateLinksButton()
+{
+    if (!m_btnLinks) return;
+    if (m_links.empty())
+    {
+        m_btnLinks->SetLabel("Add Links...");
+        m_btnLinks->SetToolTip("Add links: where to buy this fixture or its parts, or read about it");
+    }
+    else
+    {
+        m_btnLinks->SetLabel(wxString::Format("Links (%u)...", (unsigned)m_links.size()));
+        wxString tip = "Edit this fixture's links:";
+        for (const SourceLink& l : m_links)
+            tip << "\n" << wxString::FromUTF8(l.DisplayLabel().c_str());
+        m_btnLinks->SetToolTip(tip);
+    }
+    m_btnLinks->Refresh();
+}
+
 void FixtureEditor::SetManufacturer(const std::string& manufacturer)
 {
     m_manufacturer = manufacturer;
@@ -2190,6 +2240,7 @@ void FixtureEditor::OnGenerateFixture(wxCommandEvent&)
     if (m_manufacturerCtrl)
         m_manufacturer = std::string(m_manufacturerCtrl->GetValue().Strip(wxString::both).utf8_str());
     def.manufacturer = m_manufacturer;
+    def.links = m_links;
 
     // Half transforms. The canvas internally calls these yawDeg / pitchDeg /
     // rollDeg matching its YXZ Euler convention (yaw=Y, pitch=X, roll=Z).
@@ -2396,6 +2447,8 @@ void FixtureEditor::LoadFixtureForEditing(const FixtureDefinition& def, Progress
         ? std::string() : fs::path(def.fixturePath).stem().string();
     SetTitle(name.empty() ? wxString("Fixture Editor") : "Fixture Editor - " + wxString(name));
     SetManufacturer(def.manufacturer);
+    m_links = def.links;
+    UpdateLinksButton();
 
     // Halves first (the slow part, with progress), then their poses.
     // HalfTransform axes -> canvas Euler names: the inverse of

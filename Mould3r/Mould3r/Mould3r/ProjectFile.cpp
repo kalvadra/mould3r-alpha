@@ -356,10 +356,10 @@ bool ProjectFile::Save(const std::string& path,
     }
 
     // -- [ejector.N] ---------------------------------------------------------
-    // Just the world-space point — no normal (snap surfaces don't share a
-    // normal concept) and no parent fields (sticky-placement isn't wired up
-    // for ejectors yet). Older parsers will ignore unknown sections via the
-    // Section::None fallback in the reader, so adding this is safe.
+    // The world-space point (no normal: snap surfaces don't share a normal
+    // concept) plus the owning part (parentIndex / localPos, Dec 2026). Older
+    // parsers ignore the unknown keys, and older files (no parentIndex) load
+    // with the owner worked out from the pin's position.
     for (int i = 0; i < (int)data.ejectors.size(); ++i)
     {
         const auto& ej = data.ejectors[i];
@@ -371,6 +371,13 @@ bool ProjectFile::Save(const std::string& path,
         {
             file << "site = true\n";
             file << "baseY = " << ej.baseY << "\n";
+        }
+        file << "parentIndex = " << ej.parentIndex << "\n";
+        if (ej.parentIndex >= 0)
+        {
+            file << "localPosX = " << ej.localPos.x << "\n";
+            file << "localPosY = " << ej.localPos.y << "\n";
+            file << "localPosZ = " << ej.localPos.z << "\n";
         }
     }
 
@@ -728,6 +735,14 @@ bool ProjectFile::Load(const std::string& path,
             else if (key == "posZ") pendingEjector.point.z = ParseFloat(val, 0.0f);
             else if (key == "site")  pendingEjector.siteAnchored = ParseBool(val);
             else if (key == "baseY") pendingEjector.baseY = ParseFloat(val, 0.0f);
+            else if (key == "parentIndex")
+            {
+                pendingEjector.parentIndex = ParseInt(val, -1);
+                pendingEjector.hasParent = true;
+            }
+            else if (key == "localPosX") pendingEjector.localPos.x = ParseFloat(val, 0.0f);
+            else if (key == "localPosY") pendingEjector.localPos.y = ParseFloat(val, 0.0f);
+            else if (key == "localPosZ") pendingEjector.localPos.z = ParseFloat(val, 0.0f);
             break;
 
         case Section::Indexer:

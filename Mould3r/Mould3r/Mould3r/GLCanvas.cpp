@@ -966,6 +966,11 @@ void GLCanvas::ApplyCircularPattern(int count, bool overrideRadius, float radius
     for (const auto& gf : m_gates)
         if (gf.parentIndex == seedIndex)
             seedGatePlacements.push_back({ gf.localPos, gf.localNormal });
+    // The seed's owned ejector pins (part-local tips) go onto every clone too.
+    std::vector<glm::vec3> seedEjectorPlacements;
+    for (const auto& ef : m_ejectors)
+        if (ef.parentIndex == seedIndex)
+            seedEjectorPlacements.push_back(ef.localPos);
 
     // Snapshot the seed's inserts the same way. An insert's placement is its
     // localOffset / localRotDeg (parent-space) plus the imported body itself,
@@ -1052,6 +1057,13 @@ void GLCanvas::ApplyCircularPattern(int count, bool overrideRadius, float radius
             CloneInsertOnto(cloneIdx, ip.localOffset, ip.localRotDeg,
                 ip.localScale, ip.cpuVerts, ip.cpuIndices,
                 ip.sourceShape, ip.hasSourceShape, ip.sourcePath);
+        for (const glm::vec3& lp : seedEjectorPlacements)
+        {
+            EjectorFeature ef;
+            ef.parentIndex = cloneIdx;
+            ef.localPos = lp;   // world point set by ReanchorEjector below
+            m_ejectors.push_back(std::move(ef));
+        }
     }
 
     // Single batch reanchor for the seed (in case override-radius moved it)
@@ -1249,6 +1261,11 @@ void GLCanvas::ApplyGridPattern(int numH, int numV, bool mirrorH, bool mirrorV,
     for (const auto& gf : m_gates)
         if (gf.parentIndex == seedIndex)
             seedGatePlacements.push_back({ gf.localPos, gf.localNormal });
+    // The seed's owned ejector pins (part-local tips) go onto every clone too.
+    std::vector<glm::vec3> seedEjectorPlacements;
+    for (const auto& ef : m_ejectors)
+        if (ef.parentIndex == seedIndex)
+            seedEjectorPlacements.push_back(ef.localPos);
 
     // Seed inserts — see ApplyCircularPattern for the rationale. The grid is a
     // pure translation (plus mirror flags on the clone objects), but an insert
@@ -1302,6 +1319,13 @@ void GLCanvas::ApplyGridPattern(int numH, int numV, bool mirrorH, bool mirrorV,
             CloneInsertOnto(cloneIdx, ip.localOffset, ip.localRotDeg,
                 ip.localScale, ip.cpuVerts, ip.cpuIndices,
                 ip.sourceShape, ip.hasSourceShape, ip.sourcePath);
+        for (const glm::vec3& lp : seedEjectorPlacements)
+        {
+            EjectorFeature ef;
+            ef.parentIndex = cloneIdx;
+            ef.localPos = lp;   // world point set by ReanchorEjector below
+            m_ejectors.push_back(std::move(ef));
+        }
     }
 
     ReanchorFeaturesForObjects(reanchorTargets);
@@ -1740,6 +1764,8 @@ void GLCanvas::ComputeGatePath(GateFeature& gf) const
         gf.subPath.start = gf.subPath.nodes.front().pos;
         gf.subPath.end   = gf.subPath.nodes.back().pos;
         gf.subPath.valid = true;
+        gf.pathEnd = gf.subPath.end;   // the re-snap above may have moved it
+        gf.hasPath = true;
         if (gf.subPath.smooth)
             AutoComputeComplexHandles(gf.subPath);
         return;
@@ -1855,9 +1881,16 @@ void GLCanvas::RebuildGateSolids()
     // deriving the Simple path here means placement, edit-drag, feed moves,
     // removal and load all flow through one place.  Drives no geometry yet.
     for (auto& gf : m_gates) ComputeGatePath(gf);
+    // Paths settled: record what each endpoint is attached to, for the next
+    // upstream change to follow (FollowGateFeed).
+    for (auto& gf : m_gates) CaptureGateFeed(gf);
 
     for (auto& gf : m_gates) { gf.solid.Destroy(); gf.subRunnerSolid.Destroy(); }
-    if (m_gates.empty()) return;
+    if (m_gates.empty())
+    {
+        UpdatePathEjectors();   // the feed has settled: pins on channels follow it
+        return;
+    }
 
     const GateDims dims = ReadGateDims();
     const float gateRadius      = dims.radius;
@@ -1899,6 +1932,7 @@ void GLCanvas::RebuildGateSolids()
             }
         }
         RebuildGateLineVBO();
+        UpdatePathEjectors();   // the feed has settled: pins on channels follow it
         return;
     }
 
@@ -2017,6 +2051,7 @@ void GLCanvas::RebuildGateSolids()
     // The sub-runner is now finalised for every gate — upload the guide lines so
     // a bent complex line follows the real centreline instead of a straight chord.
     RebuildGateLineVBO();
+    UpdatePathEjectors();   // the feed has settled: pins on channels follow it
 }
 
 // ---------------------------------------------------------------------------
@@ -2086,6 +2121,350 @@ void GLCanvas::RebuildIndexerSolids()
     for (IndexerFeature& idf : m_indexers)
         idf.solid = BuildSphereMesh(idf.point, indexerRadius);
 }
+
+// ===========================================================================
+// Feed-system dependencies — Sprue -> Runners -> Gates (see GLCanvas.h).
+// ===========================================================================
+void GLCanvas::RebuildFeedFrom(FeedStage from)
+{
+    if (from == FeedStage::Sprue)
+    {
+        RebuildSpruePathVBO();
+        RebuildSprueXsecVBO();
+    }
+    if (from != FeedStage::Gates)
+    {
+        // Solids first: RebuildRunnerSolids runs ComputeRunnerPath (runners
+        // follow the sprue), and the blue centreline must be drawn from the
+        // updated paths, not the previous ones.
+        RebuildRunnerSolids();
+        RebuildRunnerPathVBO();
+    }
+    RebuildGatePathVBO();        // FollowGateFeed: gates follow their feed element
+    RebuildGateSolids();
+}
+
+bool GLCanvas::LocateOnFeed(const glm::vec3& p, int& runner, float& t) const
+{
+    if (!m_sprue.hasPartingPoint) return false;
+    const glm::vec2 q(p.x, p.z);
+
+    // The sprue's parting point first: a tie (an end sitting where a runner
+    // starts) attaches to the sprue, which every runner follows anyway.
+    float best = glm::length(glm::vec2(m_sprue.partingPos.x, m_sprue.partingPos.z) - q);
+    runner = -1;
+    t = 0.0f;
+
+    std::vector<glm::vec3> poly;
+    for (size_t r = 0; r < m_runners.size(); ++r)
+    {
+        RunnerCenterline(m_runners[r].path, m_sprue.partingPos, m_runners[r].point, poly);
+        float total = 0.0f;
+        for (size_t s = 0; s + 1 < poly.size(); ++s) total += glm::length(poly[s + 1] - poly[s]);
+        float acc = 0.0f;
+        for (size_t s = 0; s + 1 < poly.size(); ++s)
+        {
+            const glm::vec2 A(poly[s].x, poly[s].z), B(poly[s + 1].x, poly[s + 1].z);
+            const glm::vec2 AB = B - A;
+            const float len2 = glm::dot(AB, AB);
+            const float u = len2 > 1e-10f ? glm::clamp(glm::dot(q - A, AB) / len2, 0.0f, 1.0f) : 0.0f;
+            const float d = glm::length(A + u * AB - q);
+            const float segLen = glm::length(poly[s + 1] - poly[s]);
+            if (d < best - 1e-6f)
+            {
+                best = d;
+                runner = (int)r;
+                t = total > 1e-6f ? (acc + u * segLen) / total : 0.0f;
+            }
+            acc += segLen;
+        }
+    }
+    return true;
+}
+
+bool GLCanvas::FeedPointAt(int runner, float t, glm::vec3& out) const
+{
+    if (!m_sprue.hasPartingPoint) return false;
+    if (runner < 0)
+    {
+        out = glm::vec3(m_sprue.partingPos.x, 0.0f, m_sprue.partingPos.z);
+        return true;
+    }
+    if (runner >= (int)m_runners.size()) return false;
+
+    std::vector<glm::vec3> poly;
+    RunnerCenterline(m_runners[(size_t)runner].path, m_sprue.partingPos, m_runners[(size_t)runner].point, poly);
+    if (poly.empty()) return false;
+    float total = 0.0f;
+    for (size_t s = 0; s + 1 < poly.size(); ++s) total += glm::length(poly[s + 1] - poly[s]);
+    float remaining = glm::clamp(t, 0.0f, 1.0f) * total;
+    glm::vec3 pt = poly.back();
+    for (size_t s = 0; s + 1 < poly.size(); ++s)
+    {
+        const float segLen = glm::length(poly[s + 1] - poly[s]);
+        if (remaining <= segLen || s + 2 == poly.size())
+        {
+            const float u = segLen > 1e-6f ? glm::clamp(remaining / segLen, 0.0f, 1.0f) : 0.0f;
+            pt = poly[s] + u * (poly[s + 1] - poly[s]);
+            break;
+        }
+        remaining -= segLen;
+    }
+    out = glm::vec3(pt.x, 0.0f, pt.z);
+    return true;
+}
+
+void GLCanvas::FollowGateFeed(GateFeature& gf) const
+{
+    if (gf.subPath.kind != PathKind::Complex || gf.subPath.nodes.size() < 2) return;
+    glm::vec3& ep = gf.subPath.nodes.back().pos;
+
+    // An endpoint moved since the last settled rebuild is the user's (an
+    // endpoint drag / Place...): leave it, CaptureGateFeed records the new
+    // attachment afterwards.
+    constexpr float kSameMm = 1.0e-3f;
+    const GateFeature::FeedAttach& a = gf.feedAttach;
+    if (a.valid && glm::length(ep - a.at) > kSameMm) return;
+
+    glm::vec3 target;
+    if (a.valid && FeedPointAt(a.runner, a.t, target))
+    {
+        // Same element, same fraction: follows a moved sprue / reshaped runner.
+    }
+    else if (!NearestFeedPoint(glm::vec2(ep.x, ep.z), target))
+    {
+        return;   // no feed network (no sprue): nothing to attach to
+    }
+    // (No attachment yet — after a load — or its runner was removed: the
+    // nearest feed. A loaded endpoint already on the feed stays put.)
+    target.y = 0.0f;
+    if (glm::length(target - ep) > 1.0e-5f) ep = target;
+}
+
+void GLCanvas::CaptureGateFeed(GateFeature& gf) const
+{
+    GateFeature::FeedAttach& a = gf.feedAttach;
+    a = GateFeature::FeedAttach{};
+    if (gf.subPath.kind != PathKind::Complex || gf.subPath.nodes.size() < 2 || !gf.subPath.valid) return;
+    const glm::vec3 ep = gf.subPath.nodes.back().pos;
+    if (!LocateOnFeed(ep, a.runner, a.t)) return;
+    a.at = ep;
+    a.valid = true;
+}
+
+// ===========================================================================
+// Ejectors on feed channels — see EjectorFeature::pathKind.
+// ===========================================================================
+namespace
+{
+    // Nearest point of a polyline to p in XZ: arc-length fraction t, signed
+    // sideways offset (XZ, left of the travel direction positive), XZ
+    // distance, and the centreline point itself.
+    void LocateOnPolyline(const std::vector<glm::vec3>& poly, const glm::vec3& p,
+                          float& t, float& offset, float& distXZ, glm::vec3& onLine)
+    {
+        float total = 0.0f;
+        for (size_t s = 0; s + 1 < poly.size(); ++s) total += glm::length(poly[s + 1] - poly[s]);
+        const glm::vec2 q(p.x, p.z);
+        distXZ = std::numeric_limits<float>::max();
+        t = 0.0f;
+        offset = 0.0f;
+        onLine = poly.empty() ? p : poly.front();
+        float acc = 0.0f;
+        for (size_t s = 0; s + 1 < poly.size(); ++s)
+        {
+            const glm::vec3 A = poly[s], B = poly[s + 1];
+            const glm::vec2 a(A.x, A.z), ab(B.x - A.x, B.z - A.z);
+            const float len2 = glm::dot(ab, ab);
+            const float u = len2 > 1e-10f ? glm::clamp(glm::dot(q - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+            const glm::vec2 c = a + u * ab;
+            const float d = glm::length(q - c);
+            const float segLen = glm::length(B - A);
+            if (d < distXZ)
+            {
+                distXZ = d;
+                t = total > 1e-6f ? (acc + u * segLen) / total : 0.0f;
+                onLine = A + u * (B - A);
+                const glm::vec2 n = len2 > 1e-10f ? glm::vec2(-ab.y, ab.x) / std::sqrt(len2) : glm::vec2(0.0f);
+                offset = glm::dot(q - c, n);
+            }
+            acc += segLen;
+        }
+    }
+
+    // The point at fraction t along a polyline, moved `offset` sideways (XZ).
+    glm::vec3 PointOnPolyline(const std::vector<glm::vec3>& poly, float t, float offset)
+    {
+        if (poly.empty()) return glm::vec3(0.0f);
+        if (poly.size() == 1) return poly.front();
+        float total = 0.0f;
+        for (size_t s = 0; s + 1 < poly.size(); ++s) total += glm::length(poly[s + 1] - poly[s]);
+        float remaining = glm::clamp(t, 0.0f, 1.0f) * total;
+        for (size_t s = 0; s + 1 < poly.size(); ++s)
+        {
+            const glm::vec3 A = poly[s], B = poly[s + 1];
+            const float segLen = glm::length(B - A);
+            if (remaining <= segLen || s + 2 == poly.size())
+            {
+                const float u = segLen > 1e-6f ? glm::clamp(remaining / segLen, 0.0f, 1.0f) : 0.0f;
+                glm::vec3 c = A + u * (B - A);
+                const glm::vec2 ab(B.x - A.x, B.z - A.z);
+                const float l = glm::length(ab);
+                if (l > 1e-6f)
+                {
+                    const glm::vec2 n = glm::vec2(-ab.y, ab.x) / l;
+                    c.x += n.x * offset;
+                    c.z += n.y * offset;
+                }
+                return c;
+            }
+            remaining -= segLen;
+        }
+        return poly.back();
+    }
+}
+
+void GLCanvas::EnsureFeatureUids()
+{
+    // New features (uid 0) and copies (a struct copy carries its source's
+    // uid) get fresh ones; the first holder of a uid keeps it.
+    std::unordered_set<uint64_t> seen;
+    auto fix = [&](uint64_t& uid)
+    {
+        if (uid == 0 || !seen.insert(uid).second)
+        {
+            uid = ++m_nextFeatureUid;
+            seen.insert(uid);
+        }
+        else if (uid > m_nextFeatureUid)
+            m_nextFeatureUid = uid;
+    };
+    for (RunnerFeature& rf : m_runners) fix(rf.uid);
+    for (GateFeature& gf : m_gates) fix(gf.uid);
+}
+
+bool GLCanvas::ChannelPolyline(EjectorFeature::Channel kind, uint64_t uid,
+                               std::vector<glm::vec3>& out) const
+{
+    out.clear();
+    if (!m_sprue.hasPartingPoint) return false;
+    if (kind == EjectorFeature::Channel::Runner)
+    {
+        for (const RunnerFeature& rf : m_runners)
+            if (rf.uid == uid)
+            {
+                RunnerCenterline(rf.path, m_sprue.partingPos, rf.point, out);
+                return out.size() >= 2;
+            }
+    }
+    else if (kind == EjectorFeature::Channel::Gate)
+    {
+        // The same centreline RayCastEjectorSnap offers for a sub-runner.
+        for (const GateFeature& gf : m_gates)
+            if (gf.uid == uid)
+            {
+                if (gf.subPath.kind == PathKind::Complex && gf.subPath.valid && gf.subPath.nodes.size() >= 2)
+                    RunnerCenterline(gf.subPath, gf.point.worldPos, gf.pathEnd, out);
+                else if (gf.hasPath)
+                    out = { gf.point.worldPos, gf.pathEnd };
+                return out.size() >= 2;
+            }
+    }
+    return false;
+}
+
+bool GLCanvas::DeriveEjectorPath(EjectorFeature& ef)
+{
+    ef.pathKind = EjectorFeature::Channel::None;
+    ef.pathUid = 0;
+    ef.pathT = ef.pathOffset = 0.0f;
+    if (ef.siteAnchored || !m_sprue.hasPartingPoint) return false;
+    EnsureFeatureUids();
+
+    // On a channel = within its open half-width in XZ (a Ctrl grid-snapped
+    // pin sits anywhere inside it — the EjectorTipAt rule) at the channel's
+    // own height (the snap takes Y from the path). The height test keeps a
+    // pin on a part's surface beside a channel from being taken for it.
+    constexpr float kOn = 1.0e-3f;
+    float runnerR = 2.5f, subR = 2.5f;
+    if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
+    {
+        runnerR = ChannelHalfWidth(frame->GetRunnerProfile());
+        subR = ChannelHalfWidth(frame->GetSubRunnerProfile());
+    }
+    const glm::vec3& p = ef.point;
+    float best = std::numeric_limits<float>::max();
+
+    // The sprue's parting point (ties go to it: a runner starts there too).
+    {
+        const float d = glm::length(glm::vec2(p.x - m_sprue.partingPos.x, p.z - m_sprue.partingPos.z));
+        if (d <= kOn && std::fabs(p.y - m_sprue.partingPos.y) <= kOn)
+        {
+            best = d;
+            ef.pathKind = EjectorFeature::Channel::Sprue;
+        }
+    }
+    std::vector<glm::vec3> poly;
+    auto tryChannel = [&](EjectorFeature::Channel kind, uint64_t uid, float halfWidth)
+    {
+        if (!ChannelPolyline(kind, uid, poly)) return;
+        float t, offset, d;
+        glm::vec3 on;
+        LocateOnPolyline(poly, p, t, offset, d, on);
+        if (d <= halfWidth + kOn && std::fabs(p.y - on.y) <= kOn && d < best - 1e-6f)
+        {
+            best = d;
+            ef.pathKind = kind;
+            ef.pathUid = uid;
+            ef.pathT = t;
+            ef.pathOffset = offset;
+        }
+    };
+    for (const RunnerFeature& rf : m_runners) tryChannel(EjectorFeature::Channel::Runner, rf.uid, runnerR);
+    for (const GateFeature& gf : m_gates)     tryChannel(EjectorFeature::Channel::Gate, gf.uid, subR);
+    return ef.pathKind != EjectorFeature::Channel::None;
+}
+
+void GLCanvas::UpdatePathEjectors()
+{
+    if (m_ejectors.empty()) return;
+    EnsureFeatureUids();
+    bool moved = false;
+    std::vector<glm::vec3> poly;
+    for (EjectorFeature& ef : m_ejectors)
+    {
+        // After a load the channels didn't exist when the pin was restored:
+        // work out its attachment now.
+        if (ef.ownerPending) { ef.ownerPending = ef.pathPending = false; AssignEjectorOwner(ef); }
+        else if (ef.pathPending) { ef.pathPending = false; DeriveEjectorPath(ef); }
+
+        if (ef.pathKind == EjectorFeature::Channel::None) continue;
+        if (!m_sprue.hasPartingPoint) continue;   // no feed right now: keep pin and attachment
+
+        glm::vec3 p;
+        if (ef.pathKind == EjectorFeature::Channel::Sprue)
+            p = m_sprue.partingPos;
+        else if (ChannelPolyline(ef.pathKind, ef.pathUid, poly))
+            p = PointOnPolyline(poly, ef.pathT, ef.pathOffset);
+        else
+        {
+            // The channel is gone (removed): the pin stays where it is, on nothing.
+            bool exists = false;
+            if (ef.pathKind == EjectorFeature::Channel::Runner)
+                for (const RunnerFeature& rf : m_runners) exists |= rf.uid == ef.pathUid;
+            else
+                for (const GateFeature& gf : m_gates) exists |= gf.uid == ef.pathUid;
+            if (!exists) ef.pathKind = EjectorFeature::Channel::None;
+            continue;   // (exists but no path yet: keep)
+        }
+        if (glm::length(p - ef.point) > 1.0e-5f)
+        {
+            ef.point = p;
+            moved = true;
+        }
+    }
+    if (moved) RebuildEjectorSolids();
+}
 // feed-network segment (sprue parting point, or any point along a runner path)
 // in XZ, stores the result on the GateFeature, then uploads one GL_LINES pair
 // per gate.  Runner paths are treated as full segments (sprue parting pt →
@@ -2103,6 +2482,9 @@ void GLCanvas::RebuildGatePathVBO()
         // node — no nearest-feed re-derivation.
         if (gf.subPath.kind == PathKind::Complex && gf.subPath.nodes.size() >= 2)
         {
+            // Downstream of the sprue / runners: keep the endpoint on the feed
+            // element it's attached to if that moved (FollowGateFeed).
+            FollowGateFeed(gf);
             gf.pathEnd = gf.subPath.nodes.back().pos;
             gf.hasPath = gf.subPath.valid;
             continue;
@@ -2227,12 +2609,7 @@ void GLCanvas::SetActiveInjectionPoint(const InjectionPoint& ip)
     m_sprue.hasEndpointOverride = false;
     m_sprue.solid.Destroy();
     m_sprue.coldSlugSolid.Destroy();
-    RebuildSpruePathVBO();
-    RebuildSprueXsecVBO();
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Sprue);   // sprue -> runners -> gates
     Refresh(false);
 }
 
@@ -2266,19 +2643,14 @@ bool GLCanvas::PickActivateInjectionPoint(int mouseX, int mouseY)
     glm::vec3 rayOrig, rayDir;
     BuildMouseRay(mouseX, mouseY, rayOrig, rayDir);
 
-    glm::mat4 fixtureMatrix(1.0f);
-    if (!m_fixtures.empty())
-        fixtureMatrix = m_fixtures[0].BuildModelMatrix();
-
+    // Injection points are scene coordinates (see PlaceSprue).
     const float hitRadius = kVentMarkerRadius * 3.5f;
     float bestDist = hitRadius;
     int   bestIdx = -1;
     for (int i = 0; i < (int)m_injectionPoints.size(); ++i)
     {
         const auto& ip = m_injectionPoints[i];
-        glm::vec3 worldPos = glm::vec3(fixtureMatrix *
-            glm::vec4(ip.x, ip.y, ip.z, 1.0f));
-        const float d = PointRayDistance(worldPos, rayOrig, rayDir);
+        const float d = PointRayDistance(glm::vec3(ip.x, ip.y, ip.z), rayOrig, rayDir);
         if (d < bestDist) { bestDist = d; bestIdx = i; }
     }
 
@@ -2337,17 +2709,12 @@ bool GLCanvas::PickActivateInjectionPoint(int mouseX, int mouseY)
                 // itself pins the point exactly onto the edge regardless.
                 if (d <= kVentSnapRadius * 4.0f)
                 {
-                    // Convert the world-space perimeter point to fixture-local,
-                    // since PlaceSprue re-applies the fixture matrix. Storing
-                    // the full inverse-transformed point makes worldPos round-
-                    // trip exactly; the radial path flattens y regardless.
-                    const glm::vec3 local = WorldToFixtureLocal(snapped);
-
+                    // Stored as is: injection points are scene coordinates.
                     InjectionPoint ip;
                     ip.label = "Fixture Perimeter";
-                    ip.x = local.x;
-                    ip.y = local.y;
-                    ip.z = local.z;
+                    ip.x = snapped.x;
+                    ip.y = snapped.y;
+                    ip.z = snapped.z;
                     ip.type = InjectionType::Radial;   // perimeter points are always radial
                     ip.perimeter = true;
 
@@ -2378,17 +2745,14 @@ void GLCanvas::PlaceSprue()
 {
     if (!m_hasActiveInjectionPoint) return;
 
-    // Transform the injection point from fixture-local space to world space.
-    glm::vec4 localPos(m_activeInjectionPoint.x,
+    // Injection points are SCENE coordinates, as the Fixture Editor authors
+    // and draws them — not relative to a mould half. The halves' poses
+    // (HalfTransform, applied to m_fixtures[*] at import) move the blank, not
+    // the injection points, so no fixture matrix is applied here or anywhere
+    // else injection points are read.
+    m_sprue.worldPos = glm::vec3(m_activeInjectionPoint.x,
         m_activeInjectionPoint.y,
-        m_activeInjectionPoint.z,
-        1.0f);
-
-    glm::mat4 fixtureMatrix(1.0f);
-    if (!m_fixtures.empty())
-        fixtureMatrix = m_fixtures[0].BuildModelMatrix();
-
-    m_sprue.worldPos = glm::vec3(fixtureMatrix * localPos);
+        m_activeInjectionPoint.z);
     m_sprue.hasPoint = true;
 
     // Read sprue dimensions from the left-panel UI
@@ -2427,16 +2791,23 @@ void GLCanvas::PlaceSprue()
                 : m_sprue.pathEnd;     // feed at the free terminus
             m_sprue.hasPartingPoint = true;
         }
-        else if (m_activeInjectionPoint.perimeter)
+        else
         {
-            // ---- Perimeter injection default direction --------------------
-            // The injection point sits ON the perimeter, so there's no "toward
-            // the perimeter" direction to derive. Instead head inward along the
-            // edge normal (toward the origin / into the mould). Cast that ray:
-            // if it meets a part, this is a direct-injection sprue ending at
-            // the contact (overrun then extends it); otherwise fall back to a
-            // fixed inward length. The endpoint stays independently draggable
-            // (which sets an override and takes the branch above instead).
+            // ---- Auto-derived radial endpoint (fixed AND perimeter points) --
+            // Head INWARD, into the mould, along the normal of the fixture
+            // outline edge nearest the injection point (InwardPerimeterNormal:
+            // oriented toward the outline's own centre, so it holds wherever
+            // the fixture sits in the scene). Cast that ray: if it meets a
+            // part, this is a direct-injection sprue ending at the contact
+            // (overrun then extends it); otherwise the sprue runs a fixed
+            // sprue length inward and feeds the runners there. The endpoint
+            // stays independently draggable (which sets an override and takes
+            // the branch above instead).
+            //
+            // (Fixed radial points used to aim at the nearest outline point:
+            // undefined for a point ON the edge — it fell back to +Z — and the
+            // "inward" probe was actually cast outward, with the no-hit sprue
+            // running outward past the outline.)
             const glm::vec2 ipXZ(ipAtParting.x, ipAtParting.z);
             const glm::vec2 nrm = InwardPerimeterNormal(ipXZ);
             const glm::vec3 inDir(nrm.x, 0.0f, nrm.y);
@@ -2462,97 +2833,6 @@ void GLCanvas::PlaceSprue()
                 m_sprue.isDirectInjection = false;
             }
         }
-        else
-        {
-        // ---- Radial sprue: lies on the parting plane (y=0). Path direction
-        // depends on whether a model is in the way:
-        //   - Direct injection: cast a ray inward (from the injection point
-        //     toward the cavity interior) and end the sprue at the hit
-        //     point on the model. Mirrors the axial direct-injection check.
-        //   - Otherwise: legacy outward-toward-perimeter behavior — the
-        //     path terminates sprueLength past the fixture perimeter, where
-        //     the moulding-machine nozzle would attach.
-        // The solid mesh and cold slug are built by the common code below
-        // (shared with the axial branch) — this block is responsible only
-        // for setting pathStart, pathEnd, partingPos, hasPartingPoint and
-        // isDirectInjection.
-
-        // Project injection point onto the parting plane (y=0)
-        const glm::vec2 ipXZ(ipAtParting.x, ipAtParting.z);
-
-        // Find nearest point on the fixture perimeter. Used to derive the
-        // outward radial direction (whose negation is the inward
-        // direct-injection ray) and, on direct-injection miss, to place
-        // the non-direct path's terminus.
-        float     bestDist = std::numeric_limits<float>::max();
-        glm::vec2 bestPt(0.0f);
-
-        if (m_fixturePerimeter.size() >= 2)
-        {
-            const int n = (int)m_fixturePerimeter.size();
-            for (int i = 0; i < n; ++i)
-            {
-                const glm::vec2& A = m_fixturePerimeter[i];
-                const glm::vec2& B = m_fixturePerimeter[(i + 1) % n];
-                const glm::vec2  AB = B - A;
-                const float      len2 = glm::dot(AB, AB);
-                float            t = 0.0f;
-                if (len2 > 1e-10f)
-                    t = glm::clamp(glm::dot(ipXZ - A, AB) / len2, 0.0f, 1.0f);
-                const glm::vec2 closest = A + t * AB;
-                const float     dist = glm::length(closest - ipXZ);
-                if (dist < bestDist)
-                {
-                    bestDist = dist;
-                    bestPt = closest;
-                }
-            }
-        }
-
-        // Direction from injection point outward toward the perimeter.
-        // Falls back to (0, 1) when the injection point coincides with the
-        // perimeter (bestDist ~ 0); the inward ray will then probe along
-        // -Z, which is no worse than any other arbitrary axis.
-        glm::vec2 outDir(0.0f, 1.0f);
-        if (bestDist > 1e-6f)
-            outDir = glm::normalize(bestPt - ipXZ);
-
-        // Try direct injection first: cast a ray from the injection point
-        // INWARD along the parting plane and see if it hits a model. The
-        // inward direction is -outDir, pointing from the injection point
-        // away from the perimeter and toward the cavity interior where the
-        // part lives.
-        constexpr float kMaxDist = 1000.0f;
-        const glm::vec3 inDir(outDir.x, 0.0f, outDir.y);
-
-        glm::vec3 hitPos;
-        if (RayCastWorldRay(ipAtParting, inDir, kMaxDist, hitPos))
-        {
-            // Direct injection — sprue runs from injection point inward to
-            // the model contact point. Same semantics as axial direct
-            // injection; the only difference is the ray direction.
-            m_sprue.pathEnd = hitPos;
-            m_sprue.partingPos = ipAtParting;
-            m_sprue.hasPartingPoint = true;
-            m_sprue.isDirectInjection = true;
-        }
-        else
-        {
-            // No model in the inward direction — fall back to the legacy
-            // outward-perimeter behavior. Path goes from the injection
-            // point outward, ending sprueLength past the fixture perimeter.
-            float sprueLength = 20.0f;
-            if (auto* frame = dynamic_cast<MainFrame*>(wxGetTopLevelParent(this)))
-                sprueLength = frame->GetSprueLength();
-
-            const glm::vec2 outerXZ = bestPt + outDir * sprueLength;
-
-            m_sprue.pathEnd = glm::vec3(outerXZ.x, 0.0f, outerXZ.y);
-            m_sprue.partingPos = m_sprue.pathEnd;
-            m_sprue.hasPartingPoint = true;
-            m_sprue.isDirectInjection = false;
-        }
-        }   // end else (auto-derived radial endpoint)
     }
     else
     {
@@ -2663,12 +2943,7 @@ void GLCanvas::PlaceSprue()
         m_sprue.coldSlugSolid = BuildCylinderMesh(slugStart, slugEnd, endRadius, 0.0f);
     }
 
-    RebuildSpruePathVBO();
-    RebuildSprueXsecVBO();
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Sprue);   // sprue -> runners -> gates
     Refresh(false);
     NotifySceneMutated();
 }
@@ -2746,55 +3021,57 @@ void GLCanvas::MoveSprueEndpoint(int mouseX, int mouseY)
 }
 
 // ---------------------------------------------------------------------------
-// WorldToFixtureLocal — map a world-space point into fixture-local space (the
-// space injection-point coordinates live in, since PlaceSprue re-applies the
-// fixture matrix). Identity when no fixture is loaded.
-// ---------------------------------------------------------------------------
-glm::vec3 GLCanvas::WorldToFixtureLocal(const glm::vec3& world) const
-{
-    if (m_fixtures.empty()) return world;
-    const glm::mat4 inv = glm::inverse(m_fixtures[0].BuildModelMatrix());
-    return glm::vec3(inv * glm::vec4(world, 1.0f));
-}
-
-// ---------------------------------------------------------------------------
-// InwardPerimeterNormal — unit normal (world XZ) of the perimeter edge nearest
-// ptXZ, flipped to point toward the origin. This is the default sprue direction
-// for a perimeter injection point: normal to the edge, heading inward into the
-// mould (the direction that brings the endpoint closest to the origin).
+// InwardPerimeterNormal — unit inward normal (world XZ) of the fixture outline
+// at the edge nearest ptXZ: the default direction of an auto-placed radial
+// sprue (into the mould). "Inward" is judged against the outline's own centre
+// (the mean of its convex-hull vertices, always inside it), NOT the scene
+// origin, so it holds for a fixture that doesn't sit on the origin. At a
+// corner (two edges equally near) the two edges' normals are averaged, so the
+// sprue bisects the corner instead of picking one side arbitrarily.
 // ---------------------------------------------------------------------------
 glm::vec2 GLCanvas::InwardPerimeterNormal(const glm::vec2& ptXZ) const
 {
     if (m_fixturePerimeter.size() < 2) return glm::vec2(0.0f, -1.0f);
 
-    float     bestDist = std::numeric_limits<float>::max();
-    glm::vec2 bestEdgeDir(1.0f, 0.0f);
-
     const int n = (int)m_fixturePerimeter.size();
-    for (int i = 0; i < n; ++i)
+    glm::vec2 centre(0.0f);
+    for (const glm::vec2& v : m_fixturePerimeter) centre += v;
+    centre /= float(n);
+
+    // Inward normal of edge i: perpendicular, flipped to face the centre.
+    auto edgeNormal = [&](int i)
     {
         const glm::vec2& A = m_fixturePerimeter[i];
         const glm::vec2& B = m_fixturePerimeter[(i + 1) % n];
         const glm::vec2  AB = B - A;
-        const float      len2 = glm::dot(AB, AB);
-        float            t = 0.0f;
-        if (len2 > 1e-10f)
-            t = glm::clamp(glm::dot(ptXZ - A, AB) / len2, 0.0f, 1.0f);
-        const glm::vec2 closest = A + t * AB;
-        const float     dist = glm::length(closest - ptXZ);
-        if (dist < bestDist)
-        {
-            bestDist = dist;
-            bestEdgeDir = (len2 > 1e-10f) ? glm::normalize(AB) : glm::vec2(1.0f, 0.0f);
-        }
-    }
+        if (glm::dot(AB, AB) < 1e-10f) return glm::vec2(0.0f);
+        glm::vec2 nrm = glm::normalize(glm::vec2(-AB.y, AB.x));
+        if (glm::dot(nrm, centre - A) < 0.0f) nrm = -nrm;
+        return nrm;
+    };
 
-    // Perpendicular to the edge, then orient toward the origin: of the two
-    // opposite normals, the inward one satisfies dot(n, origin - pt) > 0.
-    glm::vec2 nrm(-bestEdgeDir.y, bestEdgeDir.x);
-    if (glm::dot(nrm, -ptXZ) < 0.0f) nrm = -nrm;
-    const float l = glm::length(nrm);
-    return (l > 1e-6f) ? nrm / l : glm::vec2(0.0f, -1.0f);
+    // Distance from ptXZ to every edge; the nearest edge(s) give the normal.
+    constexpr float kTie = 1e-3f;   // mm: edges this close to the nearest count as tied (a corner)
+    std::vector<float> dist((size_t)n);
+    float bestDist = std::numeric_limits<float>::max();
+    for (int i = 0; i < n; ++i)
+    {
+        const glm::vec2& A = m_fixturePerimeter[i];
+        const glm::vec2  AB = m_fixturePerimeter[(i + 1) % n] - A;
+        const float      len2 = glm::dot(AB, AB);
+        const float      t = len2 > 1e-10f ? glm::clamp(glm::dot(ptXZ - A, AB) / len2, 0.0f, 1.0f) : 0.0f;
+        dist[(size_t)i] = glm::length(A + t * AB - ptXZ);
+        bestDist = std::min(bestDist, dist[(size_t)i]);
+    }
+    glm::vec2 sum(0.0f);
+    for (int i = 0; i < n; ++i)
+        if (dist[(size_t)i] <= bestDist + kTie) sum += edgeNormal(i);
+
+    const float l = glm::length(sum);
+    if (l > 1e-6f) return sum / l;
+    // Degenerate outline: head for the centre, else a fixed axis.
+    const glm::vec2 toCentre = centre - ptXZ;
+    return glm::length(toCentre) > 1e-6f ? glm::normalize(toCentre) : glm::vec2(0.0f, -1.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -2828,15 +3105,13 @@ glm::vec2 GLCanvas::ClampToFixturePerimeter(const glm::vec2& xz) const
 
 InjectionPoint GLCanvas::MakeTopPlaneInjectionPoint(const glm::vec2& xz, const char* label) const
 {
-    // Stored fixture-local like every injection point (PlaceSprue re-applies
-    // the fixture matrix), so worldPos round-trips onto the top plane.
-    const glm::vec3 local = WorldToFixtureLocal(glm::vec3(xz.x, m_fixtureTopY, xz.y));
+    // Scene coordinates, like every injection point: on the top plane.
     InjectionPoint ip;
     ip.label = label ? label : "";
-    ip.x = local.x;
-    ip.y = local.y;
-    ip.z = local.z;
-    ip.type = InjectionType::Axial;   // straight down, whatever the local y reads
+    ip.x = xz.x;
+    ip.y = m_fixtureTopY;
+    ip.z = xz.y;
+    ip.type = InjectionType::Axial;   // straight down
     ip.topPlane = true;
     return ip;
 }
@@ -2891,10 +3166,9 @@ void GLCanvas::MoveSprueInjectionPoint(int mouseX, int mouseY)
     if (!RayCastToPartingPlane(mouseX, mouseY, plane)) return;
     const glm::vec3 snapped = SnapToFixturePerimeter(plane);   // world, y=0
 
-    const glm::vec3 local = WorldToFixtureLocal(snapped);
-    m_activeInjectionPoint.x = local.x;
-    m_activeInjectionPoint.y = local.y;
-    m_activeInjectionPoint.z = local.z;
+    m_activeInjectionPoint.x = snapped.x;   // scene coordinates
+    m_activeInjectionPoint.y = snapped.y;
+    m_activeInjectionPoint.z = snapped.z;
     m_activeInjectionPoint.type = InjectionType::Radial;   // stays radial
     // perimeter flag stays true. The endpoint is an INDEPENDENT degree of
     // freedom for a perimeter sprue: if the user has dragged it (override set),
@@ -2911,12 +3185,7 @@ void GLCanvas::ClearSprue()
     m_sprue.hasPartingPoint = false;
     m_sprue.solid.Destroy();
     m_sprue.coldSlugSolid.Destroy();
-    RebuildSpruePathVBO();
-    RebuildSprueXsecVBO();
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Sprue);   // sprue -> runners -> gates
     Refresh(false);
     NotifySceneMutated();
 }
@@ -5270,6 +5539,138 @@ void GLCanvas::ResolveMeshNearlyOrphanRegions(std::vector<MeshBoolean::Mesh>& me
 }
 
 
+// ---------------------------------------------------------------------------
+// ConfirmFlowPathComplete — see GLCanvas.h. A cavity counts as fed when:
+//   * the sprue is a direct-injection sprue and it reaches that object (the
+//     object its path hits; nearest by bounding box if the ray grazes past),
+//     or
+//   * at least one gate belongs to it: the gate's parent object, else (an
+//     unparented gate) the object whose bounding box is nearest.
+// Cavities and the nearest-object rule are the ones BuildFeedNetwork uses
+// for the flow analysis' part nodes, so the two agree on what a part is.
+// It's a presence check, not a trace of the runner network: a gate counts
+// whatever it attaches to, since every gate snaps to the sprue or a runner.
+// ---------------------------------------------------------------------------
+bool GLCanvas::ConfirmFlowPathComplete()
+{
+    struct Cavity
+    {
+        int         obj = -1;
+        glm::vec3   lo{ 1e30f }, hi{ -1e30f }, ctr{ 0.0f };
+        std::string name;
+        bool        fed = false;
+    };
+    std::vector<Cavity> cavities;
+    std::vector<int>    cavityOf(m_objects.size(), -1);
+    for (size_t i = 0; i < m_objects.size(); ++i)
+    {
+        const SceneObject& obj = m_objects[i];
+        if (obj.role != ObjectRole::Imported) continue;
+        if (obj.sourcePath.empty() && !obj.hasSourceShape) continue;
+        if (obj.cpuVerts.size() < 3) continue;
+
+        glm::vec3 llo(1e30f), lhi(-1e30f);
+        for (size_t v = 0; v + 2 < obj.cpuVerts.size(); v += 3)
+        {
+            const glm::vec3 p(obj.cpuVerts[v], obj.cpuVerts[v + 1], obj.cpuVerts[v + 2]);
+            llo = glm::min(llo, p);
+            lhi = glm::max(lhi, p);
+        }
+        const glm::mat4 M = obj.BuildModelMatrix();
+        Cavity c;
+        c.obj = (int)i;
+        c.ctr = glm::vec3(M * glm::vec4(0.5f * (llo + lhi), 1.0f));
+        for (int k = 0; k < 8; ++k)
+        {
+            const glm::vec3 corner((k & 1) ? lhi.x : llo.x, (k & 2) ? lhi.y : llo.y,
+                                   (k & 4) ? lhi.z : llo.z);
+            const glm::vec3 w(M * glm::vec4(corner, 1.0f));
+            c.lo = glm::min(c.lo, w);
+            c.hi = glm::max(c.hi, w);
+        }
+        c.name = obj.sourcePath;
+        const size_t slash = c.name.find_last_of("/\\");
+        if (slash != std::string::npos) c.name = c.name.substr(slash + 1);
+        cavityOf[i] = (int)cavities.size();
+        cavities.push_back(c);
+    }
+    if (cavities.empty()) return true;   // nothing moulded: nothing to feed
+
+    // The cavity a point belongs to: its parent object's when it has one, else
+    // the nearest bounding box (inside = 0), centre distance as a tie-break.
+    auto cavityFor = [&](const glm::vec3& p, int parentIndex) -> int
+    {
+        if (parentIndex >= 0 && parentIndex < (int)cavityOf.size() && cavityOf[(size_t)parentIndex] >= 0)
+            return cavityOf[(size_t)parentIndex];
+        int best = -1;
+        float bestD = 1e30f, bestC = 1e30f;
+        for (size_t k = 0; k < cavities.size(); ++k)
+        {
+            const glm::vec3 q = glm::clamp(p, cavities[k].lo, cavities[k].hi);
+            const float d = glm::length(q - p);
+            const float cd = glm::length(cavities[k].ctr - p);
+            if (d < bestD - 1e-4f || (std::fabs(d - bestD) <= 1e-4f && cd < bestC))
+            {
+                bestD = d;
+                bestC = cd;
+                best = (int)k;
+            }
+        }
+        return best;
+    };
+
+    wxString problem;
+    if (!m_sprue.hasPoint)
+    {
+        problem = "No sprue is placed, so melt has no way into the mould. Use Place Sprue "
+                  "in the Sprue card to add one.";
+    }
+    else
+    {
+        // Direct injection: the object the sprue's own path runs into.
+        if (m_sprue.isDirectInjection)
+        {
+            int c = -1;
+            const glm::vec3 d = m_sprue.pathEnd - m_sprue.pathStart;
+            const float len = glm::length(d);
+            glm::vec3 hit;
+            int hitObj = -1;
+            if (len > 1e-6f && RayCastWorldRay(m_sprue.pathStart, d / len, len + 1.0f, hit, &hitObj) &&
+                hitObj >= 0 && hitObj < (int)cavityOf.size())
+                c = cavityOf[(size_t)hitObj];
+            if (c < 0) c = cavityFor(m_sprue.pathEnd, -1);
+            if (c >= 0) cavities[(size_t)c].fed = true;
+        }
+        // Gates: each feeds the object it belongs to.
+        for (const GateFeature& g : m_gates)
+        {
+            const int c = cavityFor(g.point.worldPos, g.parentIndex);
+            if (c >= 0) cavities[(size_t)c].fed = true;
+        }
+
+        wxString unfed;
+        int count = 0;
+        for (size_t k = 0; k < cavities.size(); ++k)
+        {
+            if (cavities[k].fed) continue;
+            ++count;
+            unfed << "\n    Part " << (k + 1);
+            if (!cavities[k].name.empty()) unfed << " (" << wxString::FromUTF8(cavities[k].name.c_str()) << ")";
+        }
+        if (count > 0)
+            problem = wxString(count == 1 ? "This part has" : "These parts have") +
+                      " no gate and isn't injected directly by the sprue, so melt has no path to " +
+                      (count == 1 ? "it:" : "them:") + unfed +
+                      "\n\nPlace a gate on each part, or move the sprue so it injects the part directly.";
+    }
+    if (problem.empty()) return true;
+
+    wxMessageDialog dlg(this, "The flow path doesn't appear complete.\n\n" + problem,
+                        "Generate Mould", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+    dlg.SetYesNoLabels("Generate Anyway", "Cancel");
+    return dlg.ShowModal() == wxID_YES;
+}
+
 bool GLCanvas::GenerateMould()
 {
     if (m_fixtures.empty())
@@ -5284,6 +5685,10 @@ bool GLCanvas::GenerateMould()
             "Generate Mould", wxOK | wxICON_WARNING, this);
         return false;
     }
+    // Flow path: every cavity reachable from the sprue? Warn, and let the
+    // user carry on regardless. Cancel leaves the previous mould untouched.
+    if (!ConfirmFlowPathComplete())
+        return false;
 
     // Steps per fixture: 1 read + 1 transform + (1 per object subtract) + (1 per insert subtract) + (1 per vent subtract) + (1 per runner subtract) + (1 per gate subtract) + (1 per ejector subtract) + 1 sprue + 1 tessellate + 1 upload
     const int stepsPerFixture = 4 + (int)m_objects.size() + (int)m_inserts.size() + (int)m_vents.size() + (int)m_runners.size() + (int)m_gates.size() + (int)m_ejectors.size();
@@ -8104,13 +8509,14 @@ bool GLCanvas::RayCastObjects(int mouseX, int mouseY,
 // be called without a mouse event.
 // ---------------------------------------------------------------------------
 bool GLCanvas::RayCastWorldRay(const glm::vec3& origin, const glm::vec3& dir,
-    float maxDist, glm::vec3& outPos)
+    float maxDist, glm::vec3& outPos, int* outObject)
 {
     float bestT = maxDist;
     bool  hit = false;
 
-    for (const auto& obj : m_objects)
+    for (size_t oi = 0; oi < m_objects.size(); ++oi)
     {
+        const auto& obj = m_objects[oi];
         if (obj.cpuVerts.empty() || obj.cpuIndices.empty()) continue;
 
         const glm::mat4 model = obj.BuildModelMatrix();
@@ -8140,6 +8546,7 @@ bool GLCanvas::RayCastWorldRay(const glm::vec3& origin, const glm::vec3& dir,
                 bestT = worldT;
                 outPos = worldHit;
                 hit = true;
+                if (outObject) *outObject = (int)oi;
             }
         }
     }
@@ -9569,11 +9976,16 @@ void GLCanvas::RemoveRunnerAtMouse(int mouseX, int mouseY)
 
     m_runners[bestIdx].Destroy();
     m_runners.erase(m_runners.begin() + bestIdx);
+    // Gates on the removed runner re-attach to the nearest feed; those on
+    // later runners follow the renumbering.
+    for (GateFeature& gf : m_gates)
+    {
+        if (!gf.feedAttach.valid || gf.feedAttach.runner < 0) continue;
+        if (gf.feedAttach.runner == bestIdx) gf.feedAttach.valid = false;
+        else if (gf.feedAttach.runner > bestIdx) --gf.feedAttach.runner;
+    }
 
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Runners);
     Refresh(false);
     NotifySceneMutated();
 }
@@ -10355,8 +10767,7 @@ void GLCanvas::ConvertEditRunnerToComplex()
     rf.path.end = endpt;
     rf.path.valid = true;
 
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     NotifyPathEditChanged();
     Refresh(false);
@@ -10377,8 +10788,7 @@ void GLCanvas::ConvertEditRunnerToSimple()
     rf.path.smooth = false;
     rf.path.nodes.clear();
 
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     NotifyPathEditChanged();
     Refresh(false);
@@ -10394,8 +10804,7 @@ void GLCanvas::SetEditRunnerSmooth(bool smooth)
     if (rf.path.smooth)
         AutoComputeComplexHandles(rf.path);
 
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     NotifyPathEditChanged();
     Refresh(false);
@@ -10538,10 +10947,7 @@ void GLCanvas::MoveEditRunnerNode(int idx, int mouseX, int mouseY)
     if (idx == last) rf.point = nodes[last].pos;              // rf.point tracks endpoint
 
     rf.Destroy();
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     Refresh(false);
 }
@@ -10618,10 +11024,7 @@ void GLCanvas::MoveEditNodeToXZ(int idx, float x, float z)
     if (idx == last) rf.point = nodes[last].pos;
 
     rf.Destroy();
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     Refresh(false);
 }
@@ -10675,8 +11078,7 @@ void GLCanvas::RemoveEditRunnerNode(int idx)
 
     nodes.erase(nodes.begin() + idx);
 
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     NotifyPathEditChanged();
     Refresh(false);
@@ -10716,8 +11118,7 @@ void GLCanvas::InsertNodeOnRunnerAt(int runnerIndex, const glm::vec3& worldPt)
     PathNode nn; nn.pos = hit;
     nodes.insert(nodes.begin() + bestSeg + 1, nn);
 
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     NotifyPathEditChanged();
     Refresh(false);
@@ -11210,8 +11611,7 @@ void GLCanvas::MoveEditRunnerHandle(int node, bool isOut, int mouseX, int mouseY
     }
 
     nd.handlesManual = true;   // freeze against AutoCompute
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     NotifySceneMutated();
     Refresh(false);
 }
@@ -12904,8 +13304,7 @@ void GLCanvas::RebuildDynamicFixture()
         m_fixturePerimeter.size() >= 3)
     {
         const glm::vec2 dir(m_activeInjectionPoint.x, m_activeInjectionPoint.z);
-        const glm::vec3 world = PerimeterPointInDirection(dir);
-        const glm::vec3 local = WorldToFixtureLocal(world);
+        const glm::vec3 local = PerimeterPointInDirection(dir);   // scene coordinates
         // Write the point back only when the edge actually moved. The
         // projection isn't bit-stable (re-projecting a point already on the
         // edge can shift it by an ulp), so an unconditional write-back made
@@ -12926,11 +13325,8 @@ void GLCanvas::RebuildDynamicFixture()
     {
         // A top-plane point rides the box top up / down as the box refits,
         // keeping its XZ (pulled inside the outline if the box shrank past it).
-        glm::mat4 fixtureMatrix(1.0f);
-        if (!m_fixtures.empty()) fixtureMatrix = m_fixtures[0].BuildModelMatrix();
-        const glm::vec3 world = glm::vec3(fixtureMatrix * glm::vec4(
-            m_activeInjectionPoint.x, m_activeInjectionPoint.y, m_activeInjectionPoint.z, 1.0f));
-        const glm::vec2 xz = ClampToFixturePerimeter(glm::vec2(world.x, world.z));
+        const glm::vec2 xz = ClampToFixturePerimeter(
+            glm::vec2(m_activeInjectionPoint.x, m_activeInjectionPoint.z));
         const InjectionPoint moved = MakeTopPlaneInjectionPoint(xz, "");
         const glm::vec3 cur(m_activeInjectionPoint.x, m_activeInjectionPoint.y, m_activeInjectionPoint.z);
         if (glm::length(glm::vec3(moved.x, moved.y, moved.z) - cur) > 1.0e-4f)
@@ -13017,14 +13413,13 @@ void GLCanvas::SeedPerimeterInjectionPoint()
 {
     if (m_fixturePerimeter.size() < 3) return;
 
-    const glm::vec3 world = PerimeterPointInDirection(glm::vec2(0.0f, 1.0f));
-    const glm::vec3 local = WorldToFixtureLocal(world);
+    const glm::vec3 p = PerimeterPointInDirection(glm::vec2(0.0f, 1.0f));   // scene coordinates
 
     InjectionPoint ip;
     ip.label = "Fixture Perimeter";
-    ip.x = local.x;
-    ip.y = local.y;
-    ip.z = local.z;
+    ip.x = p.x;
+    ip.y = p.y;
+    ip.z = p.z;
     ip.type = InjectionType::Radial;
     ip.perimeter = true;
     SetActiveInjectionPoint(ip);
@@ -13464,10 +13859,7 @@ void GLCanvas::OnPaint(wxPaintEvent&)
                         rf.Destroy();
                         rf.point = hitPos;
 
-                        RebuildRunnerPathVBO();
-                        RebuildRunnerSolids();
-                        RebuildGatePathVBO();
-                        RebuildGateSolids();
+                        RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
                     }
                 }
             }
@@ -13544,6 +13936,7 @@ void GLCanvas::OnPaint(wxPaintEvent&)
                     ef.point = s.contact;
                     ef.siteAnchored = true;
                     ef.baseY = s.base.y;
+                    AssignEjectorOwner(ef);   // a site pin has no owner
                     RebuildEjectorSolids();
                 }
             }
@@ -13557,6 +13950,7 @@ void GLCanvas::OnPaint(wxPaintEvent&)
                     ef.point = hitPos;
                     ef.siteAnchored = false;
                     ef.embedExtension = 0.0f;
+                    AssignEjectorOwner(ef);   // re-captured, like a gate edit-drag
                     RebuildEjectorSolids();
                 }
             }
@@ -14307,16 +14701,11 @@ void GLCanvas::OnPaint(wxPaintEvent&)
         glUniform3fv(glGetUniformLocation(m_program, "uBaseColor"), 1, &ipColor[0]);
         glUniform1f(glGetUniformLocation(m_program, "uAlpha"), 1.0f);
 
-        glm::mat4 fixtureMatrix(1.0f);
-        if (!m_fixtures.empty())
-            fixtureMatrix = m_fixtures[0].BuildModelMatrix();
-
         glBindVertexArray(m_sphereVAO);
         for (const auto& ip : m_injectionPoints)
         {
-            glm::vec3 worldPos = glm::vec3(fixtureMatrix *
-                glm::vec4(ip.x, ip.y, ip.z, 1.0f));
-            glm::mat4 model = glm::translate(glm::mat4(1.0f), worldPos);
+            // Scene coordinates (see PlaceSprue).
+            glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(ip.x, ip.y, ip.z));
             model = glm::scale(model, glm::vec3(kVentMarkerRadius * 0.9f));
             glUniformMatrix4fv(glGetUniformLocation(m_program, "uModel"), 1, GL_FALSE, &model[0][0]);
             glDrawElements(GL_TRIANGLES, m_sphereIndexCount, GL_UNSIGNED_INT, 0);
@@ -15398,10 +15787,7 @@ void GLCanvas::OnMouse(wxMouseEvent& evt)
                 if (IsInsideConvexHull(m_fixturePerimeter, hitXZ))
                 {
                     m_runners.push_back(RunnerFeature{ hitPos, {}, {} });
-                    RebuildRunnerPathVBO();
-                    RebuildRunnerSolids();
-                    RebuildGatePathVBO();
-                    RebuildGateSolids();
+                    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
                     Refresh(false);
                     NotifySceneMutated();
                 }
@@ -15471,6 +15857,7 @@ void GLCanvas::OnMouse(wxMouseEvent& evt)
                     ef.siteAnchored = true;   // rises from the ejector plane
                     ef.baseY = m_ejectorSites[(size_t)site].base.y;
                 }
+                AssignEjectorOwner(ef);   // a free pin on a part follows that part
                 m_ejectors.push_back(std::move(ef));
                 // Rebuild every ejector's cylinder. Cheap with the small
                 // counts we deal with here, and matches the all-at-once
@@ -16711,9 +17098,16 @@ void GLCanvas::OnKeyDown(wxKeyEvent& evt)
                 RetireBody(std::move(m_inserts[k].body));
                 m_inserts.erase(m_inserts.begin() + k);
             }
+            // Free ejector pins on the part go with it, like its gates.
+            m_ejectors.erase(std::remove_if(m_ejectors.begin(), m_ejectors.end(),
+                [idx](EjectorFeature& ef) {
+                if (ef.parentIndex == idx) { ef.Destroy(); return true; }
+                return false;
+            }), m_ejectors.end());
             for (auto& vi : m_vents) if (vi.parentIndex > idx) --vi.parentIndex;
             for (auto& gf : m_gates) if (gf.parentIndex > idx) --gf.parentIndex;
             for (auto& in : m_inserts) if (in.parentIndex > idx) --in.parentIndex;
+            for (auto& ef : m_ejectors) if (ef.parentIndex > idx) --ef.parentIndex;
             NotifyInsertsChanged();   // close the Edit dialog if its insert was parent-deleted
 
             RetireBody(std::move(m_objects[idx]));   // parked for undo
@@ -16731,8 +17125,13 @@ void GLCanvas::OnKeyDown(wxKeyEvent& evt)
         // we deleted any.
         RebuildPathVBO();
         RebuildCrossSectionVBO();
-        RebuildGatePathVBO();
-        RebuildGateSolids();
+        // Re-place the sprue (it may have ended on a deleted part), cascading
+        // to runners and gates; otherwise just the gates.
+        if (m_sprue.hasPoint && m_hasActiveInjectionPoint)
+            PlaceSprue();
+        else
+            RebuildFeedFrom(FeedStage::Gates);
+        RebuildEjectorSolids();   // owned pins removed; site pins re-fit
         Refresh(false);
     }
     else
@@ -17407,7 +17806,8 @@ void GLCanvas::RestoreVentComplex(const glm::vec3& pos, const glm::vec3& normal,
     m_vents.push_back(std::move(vi));
 }
 
-void GLCanvas::RestoreEjector(const glm::vec3& point, bool siteAnchored, float baseY)
+void GLCanvas::RestoreEjector(const glm::vec3& point, bool siteAnchored, float baseY,
+                              bool hasParent, int parentIndex, const glm::vec3& localPos)
 {
     // Programmatic placement during project load. Mirrors RestoreGate /
     // RestoreVent — no rebuild here; the caller batches a single
@@ -17416,6 +17816,27 @@ void GLCanvas::RestoreEjector(const glm::vec3& point, bool siteAnchored, float b
     ef.point = point;
     ef.siteAnchored = siteAnchored;
     ef.baseY = baseY;
+    if (hasParent)
+    {
+        // Saved owner; dropped if that object didn't restore.
+        if (parentIndex >= 0 && parentIndex < (int)m_objects.size())
+        {
+            ef.parentIndex = parentIndex;
+            ef.localPos = localPos;
+        }
+        else if (parentIndex < 0 && !siteAnchored)
+        {
+            // An unowned free pin may sit on a channel (not saved — runtime
+            // uids): found again once the feed is rebuilt (UpdatePathEjectors).
+            ef.pathPending = true;
+        }
+    }
+    else if (!siteAnchored)
+    {
+        // Saved before ejectors had owners: channel or part, worked out from
+        // where it sits once the feed is rebuilt at the end of the load.
+        ef.ownerPending = true;
+    }
     m_ejectors.push_back(std::move(ef));
 }
 
@@ -17543,6 +17964,46 @@ void GLCanvas::ReanchorGate(GateFeature& gf)
     // and RebuildGateSolids() once after the batch reanchor finishes.
 }
 
+void GLCanvas::ReanchorEjector(EjectorFeature& ef)
+{
+    if (ef.parentIndex < 0 || ef.parentIndex >= (int)m_objects.size())
+        return;
+    // The pin's tip rides its part; the pin itself stays vertical (it's built
+    // straight down from the tip), whatever the part's rotation.
+    const glm::mat4 m = m_objects[(size_t)ef.parentIndex].BuildModelMatrix();
+    ef.point = glm::vec3(m * glm::vec4(ef.localPos, 1.0f));
+}
+
+int GLCanvas::EjectorOwnerAt(const glm::vec3& p)
+{
+    // A short probe straight up through p: the surface p sits on is within
+    // the first ~0.5 mm either side. Vertical because that's the pin's axis.
+    constexpr float kHalf = 0.5f;
+    glm::vec3 hit;
+    int obj = -1;
+    if (!RayCastWorldRay(p - glm::vec3(0.0f, kHalf, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f),
+                         2.0f * kHalf, hit, &obj))
+        return -1;
+    return (obj >= 0 && obj < (int)m_objects.size() && m_objects[(size_t)obj].role == ObjectRole::Imported)
+        ? obj : -1;
+}
+
+void GLCanvas::AssignEjectorOwner(EjectorFeature& ef)
+{
+    ef.parentIndex = -1;
+    ef.localPos = glm::vec3(0.0f);
+    ef.pathKind = EjectorFeature::Channel::None;
+    ef.pathPending = ef.ownerPending = false;
+    if (ef.siteAnchored) return;   // a machine-site pin's XZ is the machine's
+    // On a feed channel: sticks to the channel, belongs to no part.
+    if (DeriveEjectorPath(ef)) return;
+    const int obj = EjectorOwnerAt(ef.point);
+    if (obj < 0) return;
+    ef.parentIndex = obj;
+    ef.localPos = glm::vec3(glm::inverse(m_objects[(size_t)obj].BuildModelMatrix()) *
+                            glm::vec4(ef.point, 1.0f));
+}
+
 void GLCanvas::ReanchorFeaturesForObjects(const std::vector<int>& objIndices)
 {
     if (objIndices.empty()) return;
@@ -17579,16 +18040,34 @@ void GLCanvas::ReanchorFeaturesForObjects(const std::vector<int>& objIndices)
         ReanchorInsert(in);
     }
 
+    // Free ejector pins owned by a changed part ride along with it.
+    for (auto& ef : m_ejectors)
+    {
+        if (ef.parentIndex < 0) continue;
+        if (affected.find(ef.parentIndex) == affected.end()) continue;
+        ReanchorEjector(ef);
+    }
+
     if (touchedVent)
     {
         RebuildPathVBO();
         RebuildCrossSectionVBO();
     }
-    if (touchedGate)
-    {
-        RebuildGatePathVBO();
-        RebuildGateSolids();
-    }
+
+    // Re-place the sprue on any part move: a direct-injection sprue follows
+    // its part (or finds the next one in its way), and a part moved into a
+    // sprue's path makes it direct injection. PlaceSprue cascades to runners
+    // and gates (RebuildFeedFrom), which covers the re-anchored gates too.
+    // A sprue whose endpoint the user dragged keeps that endpoint (override).
+    if (m_sprue.hasPoint && m_hasActiveInjectionPoint)
+        PlaceSprue();
+    else if (touchedGate)
+        RebuildFeedFrom(FeedStage::Gates);
+
+    // Ejectors: owned pins moved above; machine-site pins re-fit their tips to
+    // the parts' new undersides. Both happen in the rebuild.
+    if (!m_ejectors.empty())
+        RebuildEjectorSolids();
 }
 
 void GLCanvas::RebuildAllFeatures()
@@ -17599,10 +18078,7 @@ void GLCanvas::RebuildAllFeatures()
     RebuildSprueXsecVBO();
     RebuildPathVBO();
     RebuildCrossSectionVBO();
-    RebuildRunnerPathVBO();
-    RebuildRunnerSolids();
-    RebuildGatePathVBO();
-    RebuildGateSolids();
+    RebuildFeedFrom(FeedStage::Runners);   // runners -> gates
     RebuildEjectorSolids();
     RebuildIndexerSolids();
     for (auto& in : m_inserts) ReanchorInsert(in);
