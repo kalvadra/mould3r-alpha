@@ -546,6 +546,57 @@ void LinksEditDialog::OnSave(wxCommandEvent&)
 }
 
 // ===========================================================================
+// NotesEditDialog
+// ===========================================================================
+NotesEditDialog::NotesEditDialog(wxWindow* parent, const wxString& title, const wxString& intro,
+                                 const std::string& text)
+    : FramelessMachineDialog(parent, title, wxSize(640, 480))
+    , m_text(text)
+{
+    wxPanel* c = Content();
+    wxBoxSizer* body = Body();
+
+    auto* subtitle = new wxStaticText(c, wxID_ANY, intro);
+    subtitle->SetForegroundColour(Style::TextPrimary);
+    subtitle->SetFont(UiFont(9));
+    body->Add(subtitle, 0, wxLEFT | wxRIGHT | wxTOP, 18);
+
+    // Line breaks as typed; Windows-style CRLF in the control, '\n' stored.
+    wxString value = U8(text);
+    m_box = new wxTextCtrl(c, wxID_ANY, value, wxDefaultPosition, wxSize(-1, 240),
+                           wxTE_MULTILINE | wxTE_RICH2 | wxBORDER_NONE);
+    m_box->SetBackgroundColour(Style::InputBg);
+    m_box->SetForegroundColour(Style::TextPrimary);
+    m_box->SetFont(UiFont(9));
+    body->Add(m_box, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 18);
+
+    auto* btns = new wxBoxSizer(wxHORIZONTAL);
+    btns->AddStretchSpacer();
+    auto* btnCancel = new RoundedButton(c, ID_CancelBtn, "Cancel", wxDefaultPosition, wxSize(90, 32), wxBORDER_NONE);
+    StyleText(btnCancel);
+    auto* btnSave = new RoundedButton(c, wxID_OK, "Save", wxDefaultPosition, wxSize(90, 32), wxBORDER_NONE);
+    StyleConfirm(btnSave);
+    btns->Add(btnCancel, 0, wxRIGHT, 8);
+    btns->Add(btnSave, 0);
+    body->Add(btns, 0, wxEXPAND | wxALL, 14);
+
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { EndModal(wxID_CANCEL); }, ID_CancelBtn);
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+    {
+        wxString v = m_box->GetValue();
+        v.Replace("\r\n", "\n");
+        v.Replace("\r", "\n");
+        v.Trim(true);   // trailing blank lines / spaces
+        m_text = std::string(v.utf8_str());
+        EndModal(wxID_OK);
+    }, wxID_OK);
+
+    FinishLayout();
+    m_box->SetFocus();
+    m_box->SetInsertionPointEnd();
+}
+
+// ===========================================================================
 // The fixture library
 // ===========================================================================
 std::vector<LibraryFixture> ScanFixtureLibrary()

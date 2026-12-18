@@ -1,6 +1,6 @@
 {
   "name": "mould3r",
-  "version-string": "0.7.2",
+  "version-string": "0.8.0",
   "description": "Mould3r - injection mould design",
   "dependencies": [
     "wxwidgets",

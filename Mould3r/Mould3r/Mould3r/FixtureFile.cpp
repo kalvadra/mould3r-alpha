@@ -251,6 +251,22 @@ bool FixtureFile::Load(const std::string& path,
                 SourceLink l;
                 if (SourceLinks::Parse(value, l)) out.links.push_back(std::move(l));
             }
+            else if (key == "notes")
+            {
+                // One line: \n = line break, \\ = backslash (see FixtureDefinition::notes).
+                std::string text;
+                for (size_t i = 0; i < value.size(); ++i)
+                {
+                    if (value[i] == '\\' && i + 1 < value.size())
+                    {
+                        const char e = value[++i];
+                        text += e == 'n' ? '\n' : e == 't' ? '\t' : e;   // \\ -> \, unknown \x -> x
+                    }
+                    else
+                        text += value[i];
+                }
+                out.notes = text;
+            }
         }
         else if (currentSection == Section::InjectionPoint && hasPending)
         {
@@ -408,6 +424,19 @@ bool FixtureFile::Save(const std::string& path,
     if (def.topInjection != TopInjection::Off)
         file << "top_injection = " << TopInjectionKey(def.topInjection) << "\n";
     file << SourceLinks::Lines(def.links, /*blankWhenNone=*/false);
+    if (!def.notes.empty())
+    {
+        // One INI line: escape backslashes and line breaks (CR dropped).
+        std::string esc;
+        for (char c : def.notes)
+        {
+            if (c == '\\') esc += "\\\\";
+            else if (c == '\n') esc += "\\n";
+            else if (c == '\t') esc += "\\t";
+            else if (c != '\r') esc += c;
+        }
+        file << "notes = " << esc << "\n";
+    }
 
     // Write each injection point as its own numbered section
     for (int i = 0; i < (int)def.injectionPoints.size(); ++i)

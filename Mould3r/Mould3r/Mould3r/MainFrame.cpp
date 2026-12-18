@@ -4986,12 +4986,25 @@ void MainFrame::DoExportMould()
     const wxString pathB = folder + wxFileName::GetPathSeparator()
         + baseStem + "_b" + ext;
 
+    // The fixture's finishing notes go beside the halves as <base>_notes.txt
+    // (one file: both halves share the folder; one per folder if they ever
+    // don't). Built-in boxes have no notes.
+    const std::string& notes = m_fixtureDef.notes;
+    std::vector<std::string> notesPaths;
+    wxString notesPath;
+    if (!notes.empty())
+    {
+        notesPath = folder + wxFileName::GetPathSeparator() + baseStem + "_notes.txt";
+        notesPaths.push_back(notesPath.ToStdString());
+    }
+
     // Manual overwrite check on the real output paths. List only the
     // halves that actually exist so the prompt isn't misleading when
     // only one of the two would be overwritten.
     wxString existing;
     if (wxFileExists(pathA)) existing += pathA + "\n";
     if (wxFileExists(pathB)) existing += pathB + "\n";
+    if (!notesPath.empty() && wxFileExists(notesPath)) existing += notesPath + "\n";
     if (!existing.IsEmpty())
     {
         const int ans = wxMessageBox(
@@ -5001,7 +5014,10 @@ void MainFrame::DoExportMould()
         if (ans != wxYES) return;
     }
 
-    m_canvas->ExportFixtures(pathA.ToStdString(), pathB.ToStdString());
+    // The fixture's name for the notes' header: its file's stem.
+    const std::string fixtureName = m_fixtureDef.fixturePath.empty() ? std::string()
+        : std::string(AppPaths::ToWx(AppPaths::ToPath(wxString(m_fixtureDef.fixturePath)).stem()).utf8_str());
+    m_canvas->ExportFixtures(pathA.ToStdString(), pathB.ToStdString(), notes, notesPaths, fixtureName);
 }
 
 void MainFrame::DoExportShotBody()

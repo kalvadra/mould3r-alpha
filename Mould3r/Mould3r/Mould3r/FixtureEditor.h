@@ -269,6 +269,13 @@ private:
     void OnEditLinks();
     void UpdateLinksButton();   // its label carries the count; tooltip lists them
 
+    // Finishing notes for the exported halves (FixtureDefinition::notes): the
+    // reopened fixture's, or none for a new one. The ribbon's Notes button
+    // edits them (NotesEditDialog); Save writes them.
+    std::string m_notes;
+    void OnEditNotes();
+    void UpdateNotesButton();   // "Add Notes..." / "Notes..."; tooltip shows the start
+
     // The .fixture being edited (LoadFixtureForEditing); empty for a new
     // fixture. Save defaults to this file.
     std::string m_editingPath;
@@ -286,6 +293,7 @@ private:
     wxTextCtrl* m_pathBCtrl = nullptr;
     wxTextCtrl* m_manufacturerCtrl = nullptr;   // ribbon "MANUFACTURER" field, after Half B
     class RoundedButton* m_btnLinks = nullptr;   // ribbon "LINKS" cell, after Manufacturer
+    class RoundedButton* m_btnNotes = nullptr;   // ribbon "NOTES" cell, after Links
 
     // Per-half "Hide" checkboxes in the top ribbon. Held as members so
     // (a) the OnHideHalf handlers can read the checked state, and (b) the

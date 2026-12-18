@@ -74,6 +74,7 @@
 #include <cstring>
 #include <cstdio>
 #include <fstream>
+#include <filesystem>   // fixture notes beside the exported halves (after wx: see AppPaths.h)
 #include <limits>
 #include <string>
 #include <vector>
@@ -12519,7 +12520,9 @@ bool GLCanvas::WriteShapeToStep(const std::string& path,
     return writer.Write(path.c_str()) == IFSelect_RetDone;
 }
 
-void GLCanvas::ExportFixtures(const std::string& pathA, const std::string& pathB)
+void GLCanvas::ExportFixtures(const std::string& pathA, const std::string& pathB,
+                              const std::string& notes, const std::vector<std::string>& notesPaths,
+                              const std::string& fixtureName)
 {
     if (m_fixtures.empty())
     {
@@ -12529,6 +12532,38 @@ void GLCanvas::ExportFixtures(const std::string& pathA, const std::string& pathB
     }
 
     const std::vector<std::string> outPaths = { pathA, pathB };
+
+    // The fixture's notes, beside the halves (run once at least one half was
+    // written): a short header naming the fixture, then the notes as typed,
+    // CRLF line breaks so Notepad shows them. Returns the line for the
+    // export-complete pop-up (empty without notes).
+    auto writeNotes = [&]() -> wxString
+    {
+        if (notes.empty() || notesPaths.empty()) return wxString();
+        std::string body;
+        if (!fixtureName.empty()) body += "Fixture notes: " + fixtureName + "\r\n\r\n";
+        for (char c : notes)
+        {
+            if (c == '\n') body += "\r\n";
+            else if (c != '\r') body += c;
+        }
+        body += "\r\n";
+        wxString written, failed;
+        for (const std::string& p : notesPaths)
+        {
+            std::ofstream f(std::filesystem::path(p), std::ios::binary | std::ios::trunc);
+            if (f) f << "\xEF\xBB\xBF" << body;   // UTF-8 BOM: Notepad reads accents right
+            if (f && f.good()) written << "\n    " << wxString(p);
+            else               failed << "\n    " << wxString(p);
+        }
+        wxString line;
+        if (!written.empty())
+            line << "\n\nThis mould's fixture has notes (steps to finish the parts). "
+                    "They're saved in the output folder:" << written;
+        if (!failed.empty())
+            line << "\n\nThis mould's fixture has notes, but they couldn't be written to:" << failed;
+        return line;
+    };
 
     // Mesh toolpath: the final halves are meshes, so export STL from each
     // fixture's carved half (posNorm + indices). There's no clean BREP to write
@@ -12560,7 +12595,7 @@ void GLCanvas::ExportFixtures(const std::string& pathA, const std::string& pathB
         }
 
         if (written > 0)
-            wxMessageBox("Mould halves exported successfully (STL).",
+            wxMessageBox("Mould halves exported successfully (STL)." + writeNotes(),
                 "Export Complete", wxOK | wxICON_INFORMATION, this);
         return;
     }
@@ -12622,7 +12657,7 @@ void GLCanvas::ExportFixtures(const std::string& pathA, const std::string& pathB
         }
     }
 
-    wxMessageBox("Fixtures exported successfully.",
+    wxMessageBox("Fixtures exported successfully." + writeNotes(),
         "Export Complete", wxOK | wxICON_INFORMATION, this);
 }
 

@@ -285,6 +285,14 @@ struct FixtureDefinition
     // Fixture's Links box; edited in the Fixture Editor.
     std::vector<SourceLink> links;
 
+    // Notes for whoever makes the mould from this fixture: finishing steps
+    // the exported halves need (holes to thread, inserts to press in, ...).
+    // UTF-8, multi-line ('\n'). Saved as one `notes = ...` line in [fixture]
+    // with line breaks written as \n and backslashes as \\; edited in the
+    // Fixture Editor; written beside the halves as <name>_notes.txt on Export
+    // Mould. Empty = no notes.
+    std::string notes;
+
     // Which kind of fixture this is. Library (the default) uses the modelA /
     // modelB paths above; Parametric / Dynamic ignore them and generate box
     // geometry from the params below via GLCanvas::CreateProceduralFixture.

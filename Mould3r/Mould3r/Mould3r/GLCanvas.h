@@ -409,7 +409,13 @@ public:
     // affect the return: the function still falls through and returns true,
     // matching the existing success-message-box behaviour.
     bool GenerateMould();
-    void ExportFixtures(const std::string& pathA, const std::string& pathB);
+    // Write the two halves. With `notes` (the fixture's finishing notes), also
+    // write them to each of `notesPaths` (one per output folder) and say so in
+    // the export-complete pop-up.
+    void ExportFixtures(const std::string& pathA, const std::string& pathB,
+                        const std::string& notes = std::string(),
+                        const std::vector<std::string>& notesPaths = {},
+                        const std::string& fixtureName = std::string());
 
     // Export just the shot body (see GetLastShotShape/GetLastShotMesh) to a
     // single file: the exact fused BREP as STEP for a BREP scene, or the

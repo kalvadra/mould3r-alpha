@@ -25,8 +25,21 @@
 ;   │       ├── app-icon.svg
 ;   │       ├── logo.svg
 ;   │       └── ... other SVG icons
-;   └── fixtures/
-;       └── ... your fixture definition folders
+;   ├── fixtures/
+;   │   └── ... your fixture definition folders
+;   └── Machines/              ← OPTIONAL starter library (see [Files])
+;       ├── Injection Units/   *.inj
+;       ├── Clamps/            *.clmp
+;       ├── Ejection/          *.ejct
+;       └── Configurations/    *.mach
+;
+; USER LIBRARIES:
+;   On Windows the app keeps its editable libraries beside Mould3r.exe:
+;   fixtures\, Machines\ (Injection Units, Clamps, Ejection, Configurations)
+;   and Materials\ (Injection Materials, Mould Materials). The app creates the
+;   Machines folders itself on start-up; [Dirs] below creates them all at
+;   install time too, and marks them to survive an uninstall so the user's
+;   own machines, parts, fixtures and materials aren't deleted with the app.
 ;
 ; FINDING vc_redist.x64.exe:
 ;   It lives in your Visual Studio installation, typically at:
@@ -77,7 +90,7 @@
 
 ; ---- App metadata -----------------------------------------------------------
 #define MyAppName      "Mould3r"
-#define MyAppVersion   "0.7.2"
+#define MyAppVersion   "0.8.0"
 #define MyAppPublisher "Clayton Stewart"
 #define MyAppURL       "https://mould3r.com"
 #define MyAppExeName   "Mould3r.exe"
@@ -146,6 +159,14 @@ Source: "{#StagingDir}\res\*"; DestDir: "{app}\res"; Flags: ignoreversion recurs
 ; ---- Fixtures ---------------------------------------------------------------
 Source: "{#StagingDir}\fixtures\*"; DestDir: "{app}\fixtures"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+; ---- Starter machine library (OPTIONAL) -------------------------------------
+; Uncomment to ship example machines / parts from staging\Machines\.
+; onlyifdoesntexist: an upgrade never overwrites a file the user has since
+; edited in the app's part managers; uninsneveruninstall: they stay on
+; uninstall like the user's own. skipifsourcedoesntexist: compiles without one.
+ Source: "{#StagingDir}\Machines\*"; DestDir: "{app}\Machines"; \
+     Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs skipifsourcedoesntexist
+
 ; ---- Licenses ---------------------------------------------------------------
 ; Mould3r's own license (GPL-3.0) and the third-party notices summary.
 Source: "{#ProjectDir}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
@@ -160,6 +181,18 @@ Source: "{#VcpkgShareDir}\copyright"; DestDir: "{app}\licenses"; \
 
 ; ---- VC Redistributable (runs silently during install) ----------------------
 Source: "{#StagingDir}\redist\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+
+; =============================================================================
+; User library folders — created at install, kept on uninstall
+; =============================================================================
+[Dirs]
+Name: "{app}\fixtures";                         Flags: uninsneveruninstall
+Name: "{app}\Machines\Injection Units";          Flags: uninsneveruninstall
+Name: "{app}\Machines\Clamps";                   Flags: uninsneveruninstall
+Name: "{app}\Machines\Ejection";                 Flags: uninsneveruninstall
+Name: "{app}\Machines\Configurations";           Flags: uninsneveruninstall
+Name: "{app}\Materials\Injection Materials";     Flags: uninsneveruninstall
+Name: "{app}\Materials\Mould Materials";         Flags: uninsneveruninstall
 
 ; =============================================================================
 ; Run VC Redistributable silently before the app is launched for the first time
@@ -193,7 +226,12 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Root: HKCU; Subkey: "Software\{#MyAppName}"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletekey
 
 ; =============================================================================
-; Uninstall — clean up everything
+; Uninstall
 ; =============================================================================
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}"
+; No blanket delete of {app}: Inno removes every file it installed on its own,
+; and the user's libraries live in {app} (fixtures, Machines, Materials) —
+; "Type: filesandordirs; Name: {app}" would wipe the machines, parts,
+; fixtures and materials they made. Anything the app writes that should go
+; with it can be listed here one by one, e.g.:
+; [UninstallDelete]
+; Type: files; Name: "{app}\some-cache-file.dat"

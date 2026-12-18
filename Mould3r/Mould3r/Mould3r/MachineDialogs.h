@@ -209,6 +209,24 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Edit Notes: one multi-line text box (the Fixture Editor's fixture notes).
+// GetText() holds the result after wxID_OK, trailing blank space trimmed.
+// ---------------------------------------------------------------------------
+class NotesEditDialog : public FramelessMachineDialog
+{
+public:
+    // `intro`: the line(s) above the box saying what the notes are for.
+    NotesEditDialog(wxWindow* parent, const wxString& title, const wxString& intro,
+                    const std::string& text);
+
+    const std::string& GetText() const { return m_text; }
+
+private:
+    wxTextCtrl* m_box = nullptr;
+    std::string m_text;
+};
+
+// ---------------------------------------------------------------------------
 // Configure Machine: name + Injection Unit / Clamp / Ejection.
 // ---------------------------------------------------------------------------
 class MachineConfigDialog : public FramelessMachineDialog

@@ -335,7 +335,7 @@ wxWindow* FixtureEditor::BuildTopRibbon(wxWindow* parent)
 {
     // Layout (single horizontal sizer at the outer level):
     //   [Cell A vertical]  [spacer]  [Cell B vertical]  [spacer]  [Manufacturer]
-    //   [spacer]  [Links]   [100px gap]   [Save Fixture]
+    //   [spacer]  [Links]  [spacer]  [Notes]   [100px gap]   [Save Fixture]
     //
     // Each cell stacks vertically:
     //   MOULD HALF A
@@ -473,6 +473,28 @@ wxWindow* FixtureEditor::BuildTopRibbon(wxWindow* parent)
 
         pickerRow->Add(cellCol, 0, wxALIGN_CENTER_VERTICAL);
         UpdateLinksButton();
+    }
+    pickerRow->AddSpacer(16);
+
+    // Notes cell: a button opening Edit Notes — finishing steps for the
+    // exported halves (written beside them on Export Mould).
+    {
+        auto* cellCol = new wxBoxSizer(wxVERTICAL);
+        auto* lbl = new wxStaticText(ribbon, wxID_ANY, "NOTES");
+        lbl->SetForegroundColour(Style::TextPrimary);
+        lbl->SetFont(kLabelFont);
+        cellCol->Add(lbl, 0, wxBOTTOM | wxLEFT, 2);
+
+        m_btnNotes = new RoundedButton(ribbon, wxID_ANY, "Add Notes...",
+            wxDefaultPosition, wxSize(110, 28), wxBORDER_NONE);
+        m_btnNotes->SetBackgroundColour(Style::BtnSecondary);
+        m_btnNotes->SetForegroundColour(*wxWHITE);
+        m_btnNotes->SetFont(kSelectFont);
+        m_btnNotes->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { OnEditNotes(); });
+        cellCol->Add(m_btnNotes, 0);
+
+        pickerRow->Add(cellCol, 0, wxALIGN_CENTER_VERTICAL);
+        UpdateNotesButton();
     }
 
     // Outer: pickerRow takes the bulk, fixed 100px gap, then Save Fixture
@@ -2094,6 +2116,37 @@ void FixtureEditor::UpdateLinksButton()
     m_btnLinks->Refresh();
 }
 
+void FixtureEditor::OnEditNotes()
+{
+    NotesEditDialog dlg(this, "Fixture Notes",
+        "Steps to finish the parts made with this fixture, such as holes to thread or inserts to\n"
+        "press in. They're saved with the fixture and written beside the mould halves on export.",
+        m_notes);
+    if (dlg.ShowModal() != wxID_OK) return;
+    m_notes = dlg.GetText();
+    UpdateNotesButton();
+}
+
+void FixtureEditor::UpdateNotesButton()
+{
+    if (!m_btnNotes) return;
+    if (m_notes.empty())
+    {
+        m_btnNotes->SetLabel("Add Notes...");
+        m_btnNotes->SetToolTip("Add notes: steps to finish the exported mould halves "
+                               "(holes to thread, inserts to press in, ...)");
+    }
+    else
+    {
+        m_btnNotes->SetLabel("Notes...");
+        // The first few lines, so the tooltip says what's there.
+        wxString preview = wxString::FromUTF8(m_notes.c_str());
+        if (preview.length() > 300) preview = preview.Left(300) + wxString::FromUTF8("\xE2\x80\xA6");
+        m_btnNotes->SetToolTip("Edit this fixture's notes:\n" + preview);
+    }
+    m_btnNotes->Refresh();
+}
+
 void FixtureEditor::SetManufacturer(const std::string& manufacturer)
 {
     m_manufacturer = manufacturer;
@@ -2241,6 +2294,7 @@ void FixtureEditor::OnGenerateFixture(wxCommandEvent&)
         m_manufacturer = std::string(m_manufacturerCtrl->GetValue().Strip(wxString::both).utf8_str());
     def.manufacturer = m_manufacturer;
     def.links = m_links;
+    def.notes = m_notes;
 
     // Half transforms. The canvas internally calls these yawDeg / pitchDeg /
     // rollDeg matching its YXZ Euler convention (yaw=Y, pitch=X, roll=Z).
@@ -2449,6 +2503,8 @@ void FixtureEditor::LoadFixtureForEditing(const FixtureDefinition& def, Progress
     SetManufacturer(def.manufacturer);
     m_links = def.links;
     UpdateLinksButton();
+    m_notes = def.notes;
+    UpdateNotesButton();
 
     // Halves first (the slow part, with progress), then their poses.
     // HalfTransform axes -> canvas Euler names: the inverse of
