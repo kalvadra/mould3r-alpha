@@ -3,23 +3,21 @@
 // the Phase 1 notes): the volume-mesh stage, the Sim Viewer "3D mesh" view
 // with its section plane, the mesh export and the card's report.
 //
-// The mesh itself is made by fTetWild in the worker process
-// (TetMeshRunner / MeshWorker); everything here is app-side: choosing the
-// surface and the element size, keeping the result, and showing it.
+// The mesh is made by fTetWild and the fill is solved by Flow3DFill, both in
+// a worker process (TetMeshRunner / MeshWorker); everything here is app-side:
+// choosing the surface and the element size, setting up the fill, keeping the
+// results, and showing them.
 // ===========================================================================
 #include "PreviewPanel.h"   // wx first
 
 #include <wx/filedlg.h>
 #include <wx/filename.h>
-#include <wx/progdlg.h>
 #include <wx/slider.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include <numeric>
-#include <thread>
 
 #include "FlowResultsBar.h"
 #include "GLCanvas.h"
@@ -551,7 +549,7 @@ void PreviewPanel::Run3DFlow()
         TetMesh::Params prm;
         prm.edgeLength = edge;
         prm.epsilon = eps;
-        TetMeshOutcome o = RunTetMeshJobModal(top, surf, prm, title);
+        TetMeshOutcome o = RunTetMeshJobModal(top, ThisPC(), surf, prm, title);
         switch (o.kind)
         {
         case TetMeshOutcome::Kind::Cancelled:
@@ -754,7 +752,7 @@ void PreviewPanel::Run3DFlow()
 }
 
 // ---------------------------------------------------------------------------
-// The 3D fill (worker thread, progress + cancel).
+// The 3D fill (worker process, progress + cancel; see TetMeshRunner).
 // ---------------------------------------------------------------------------
 bool PreviewPanel::RunFill3D(const TestMaterial::CrossWLF& viscosity, const Flow3D::FillSetup::Thermal& thermal,
                              const Flow3D::FillSetup::Pack& pack, double fillTimeS, double meltC,
@@ -803,8 +801,8 @@ bool PreviewPanel::RunFill3D(const TestMaterial::CrossWLF& viscosity, const Flow
             if (R.tag == Flow3D::TagInlet && R.feedNode >= 0 && R.feedNode < S.netNodes) S.regionNetNode[r] = R.feedNode;
         }
     }
-    const double meltK = meltC + TestMaterial::kZeroC;
-    S.viscosity = [viscosity, meltK](double gammaDot) { return viscosity.eta(gammaDot, meltK); };
+    S.viscosity = viscosity;
+    S.meltK = meltC + TestMaterial::kZeroC;
     S.flowRateMm3s = V.stats.volumeMm3 / fillTimeS;
     S.maxPressureMPa = maxPressureMPa;
     S.thermal = thermal;
@@ -830,52 +828,8 @@ bool PreviewPanel::RunFill3D(const TestMaterial::CrossWLF& viscosity, const Flow
         }
     }
 
-    // ---- Run it off the UI thread ----------------------------------------------------
-    std::atomic<bool> cancel{ false }, done{ false };
-    std::atomic<int> permille{ 0 };
-    std::atomic<double> simTime{ 0.0 };
-    S.progress = [&cancel, &permille, &simTime](double frac, double t)
-    {
-        permille = (int)std::lround(1000.0 * std::clamp(frac, 0.0, 1.0));
-        simTime = t;
-        return !cancel.load();
-    };
-    Flow3D::FillResult result;
-    std::thread worker([&]
-    {
-        try
-        {
-            result = Flow3D::RunIsothermalFill(V.mesh, V.neighbours, V.boundary, S);
-        }
-        catch (const std::exception& e)
-        {
-            result = Flow3D::FillResult{};
-            result.message = std::string("The solver stopped: ") + e.what();
-        }
-        catch (...)
-        {
-            result = Flow3D::FillResult{};
-            result.message = "The solver stopped unexpectedly.";
-        }
-        done = true;
-    });
-    {
-        wxProgressDialog prog(title, "Filling the 3D mesh...", 1000, wxGetTopLevelParent(this),
-                              wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_ELAPSED_TIME | wxPD_REMAINING_TIME);
-        while (!done)
-        {
-            const bool packing = S.pack.enabled && permille.load() > 500;
-            const wxString msg = cancel ? wxString("Stopping...")
-                               : packing ? wxString::Format("Packing and cooling... (t = %.2f s)", simTime.load())
-                                         : wxString::Format("Filling the 3D mesh... (t = %.3f s)", simTime.load());
-            if (!prog.Update(std::min(999, permille.load()), msg) && !cancel) cancel = true;
-            wxMilliSleep(100);
-        }
-    }
-    worker.join();
-
-    m_fill3d = std::move(result);
-    if (cancel) m_fill3d.cancelled = true;
+    // ---- Run it in the worker process ------------------------------------------------
+    m_fill3d = RunFill3DJobModal(wxGetTopLevelParent(this), ThisPC(), V.mesh, V.boundary, S, title);
     if (!m_fill3d.ok || m_fill3d.cancelled) return false;
     m_hasFill3d = true;
     OnFill3DChanged();

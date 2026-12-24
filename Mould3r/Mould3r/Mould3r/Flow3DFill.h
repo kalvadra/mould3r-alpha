@@ -41,8 +41,8 @@
 // fill that stalls is a short shot.
 //
 // Units: mm, s, Pa (so mm^3/s, Pa.s); results in MPa where marked.
-// Pure compute: no wx / GL. Runs on a worker thread; `progress` is called
-// from it.
+// Pure compute: no wx / GL. The app runs it in a worker process (Fill3DJob,
+// MeshWorker); `progress` is called on the thread that called the solve.
 // ===========================================================================
 
 #include <cstdint>
@@ -78,8 +78,12 @@ namespace Flow3D
         std::vector<int>      regionNetNode;
         std::vector<std::string> netNodeLabels;   // for reports (optional)
 
-        // Melt viscosity [Pa.s] at a shear rate [1/s] (melt temperature fixed).
-        std::function<double(double)> viscosity;
+        // The melt: Cross-WLF viscosity [Pa.s], taken at the fixed temperature
+        // meltK when the fill is isothermal. Plain values rather than a function,
+        // so a whole setup can be written to a job file (Fill3DJob) and solved in
+        // another process or on another machine.
+        TestMaterial::CrossWLF viscosity{};
+        double meltK = 0.0;
 
         double flowRateMm3s = 1000.0;     // injection rate (volume / fill time)
         double maxPressureMPa = 150.0;    // machine limit: then pressure control
@@ -93,7 +97,7 @@ namespace Flow3D
         // Thermal fill (off = isothermal at the viscosity function above).
         struct Thermal
         {
-            bool   enabled = false;
+            bool   enabled = false;               // (off: FillSetup::viscosity at FillSetup::meltK)
             TestMaterial::CrossWLF viscosity{};   // eta(gammaDot, T)
             double meltK = 503.15;                // melt entering the inlets
             double wallK = 323.15;                // mould contact temperature

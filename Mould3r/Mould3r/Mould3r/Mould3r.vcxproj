@@ -209,7 +209,10 @@
       <DebugInformationFormat Condition="'$(Configuration)'=='Debug'">ProgramDatabase</DebugInformationFormat>
       <SupportJustMyCode Condition="'$(Configuration)'=='Debug'">false</SupportJustMyCode>
     </ClCompile>
+    <ClCompile Include="Fill3DJob.cpp" />
+    <ClCompile Include="LocalJobRunner.cpp" />
     <ClCompile Include="MeshWorker.cpp" />
+    <ClCompile Include="SimJob.cpp" />
     <ClCompile Include="TetMeshRunner.cpp" />
     <ClCompile Include="GLCanvas.cpp" />
     <ClCompile Include="GLLoader.cpp" />
@@ -287,7 +290,11 @@
     <ClInclude Include="VolumeBoundary.h" />
     <ClInclude Include="SceneHistory.h" />
     <ClInclude Include="Flow3DFill.h" />
+    <ClInclude Include="Fill3DJob.h" />
+    <ClInclude Include="JobIO.h" />
+    <ClInclude Include="LocalJobRunner.h" />
     <ClInclude Include="MeshWorker.h" />
+    <ClInclude Include="SimJob.h" />
     <ClInclude Include="TetMeshRunner.h" />
     <ClInclude Include="GLCanvas.h" />
     <ClInclude Include="GLLoader.h" />

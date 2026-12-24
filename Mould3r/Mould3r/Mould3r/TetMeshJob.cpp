@@ -1,5 +1,6 @@
 // TetMeshJob.cpp — see TetMeshJob.h.
 #include "TetMeshJob.h"
+#include "JobIO.h"
 
 #include <algorithm>
 #include <array>
@@ -21,36 +22,13 @@ namespace TetMesh
         constexpr double   kPi = 3.14159265358979323846;
 
         template <class T> void Put(std::ofstream& f, const T& v) { f.write(reinterpret_cast<const char*>(&v), sizeof(T)); }
-        template <class T> bool Get(std::ifstream& f, T& v) { return (bool)f.read(reinterpret_cast<char*>(&v), sizeof(T)); }
 
-        template <class T> void PutVec(std::ofstream& f, const std::vector<T>& v)
+        bool IndicesInRange(const std::vector<int32_t>& idx, size_t count)
         {
-            const uint64_t n = v.size();
-            Put(f, n);
-            if (n) f.write(reinterpret_cast<const char*>(v.data()), (std::streamsize)(n * sizeof(T)));
+            for (int32_t v : idx)
+                if (v < 0 || (size_t)v >= count) return false;
+            return true;
         }
-        template <class T> bool GetVec(std::ifstream& f, std::vector<T>& v, uint64_t maxCount)
-        {
-            uint64_t n = 0;
-            if (!Get(f, n) || n > maxCount) return false;
-            v.resize((size_t)n);
-            return n == 0 || (bool)f.read(reinterpret_cast<char*>(v.data()), (std::streamsize)(n * sizeof(T)));
-        }
-        void PutString(std::ofstream& f, const std::string& s)
-        {
-            const uint32_t n = (uint32_t)std::min<size_t>(s.size(), 1u << 16);
-            Put(f, n);
-            f.write(s.data(), n);
-        }
-        bool GetString(std::ifstream& f, std::string& s)
-        {
-            uint32_t n = 0;
-            if (!Get(f, n) || n > (1u << 16)) return false;
-            s.resize(n);
-            return n == 0 || (bool)f.read(s.data(), n);
-        }
-
-        constexpr uint64_t kMaxElems = uint64_t(1) << 34;   // sanity cap for corrupt files
 
         struct Vec3 { double x, y, z; };
         Vec3 Sub(const double* a, const double* b) { return { a[0] - b[0], a[1] - b[1], a[2] - b[2] }; }
@@ -204,83 +182,106 @@ namespace TetMesh
     // ---------------------------------------------------------------------
     bool WriteJobInput(const fs::path& path, const Surface& s, const Params& p, std::string& error)
     {
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        if (!f) { error = "Could not create the mesh job file."; return false; }
-        Put(f, kInMagic);
-        Put(f, kVersion);
-        Put(f, p.edgeLength);
-        Put(f, p.epsilon);
-        Put(f, p.stopEnergy);
-        Put(f, p.maxPasses);
-        Put(f, p.maxThreads);
-        Put(f, p.coarsen);
-        PutVec(f, s.verts);
-        PutVec(f, s.tris);
-        f.close();
-        if (!f) { error = "Could not write the mesh job file (disk full?)."; return false; }
-        return true;
+        JobIO::Writer f(path);
+        if (!f.ok()) { error = "Could not create the mesh job file."; return false; }
+        f.Put(kInMagic);
+        f.Put(kVersion);
+        f.Put(p.edgeLength);
+        f.Put(p.epsilon);
+        f.Put(p.stopEnergy);
+        f.Put(p.maxPasses);
+        f.Put(p.maxThreads);
+        f.Put(p.coarsen);
+        f.PutVec(s.verts);
+        f.PutVec(s.tris);
+        return f.Finish("mesh job file", error);
     }
 
+    // Everything the mesher will rely on is checked here, once: the file is
+    // whole, the settings are usable numbers, and every triangle points at a
+    // vertex that exists.
     bool ReadJobInput(const fs::path& path, Surface& s, Params& p, std::string& error)
     {
-        std::ifstream f(path, std::ios::binary);
+        JobIO::Reader f(path);
         uint32_t magic = 0, version = 0;
-        if (!f || !Get(f, magic) || magic != kInMagic || !Get(f, version) || version != kVersion)
+        if (!f.Get(magic) || magic != kInMagic || !f.Get(version) || version != kVersion)
         {
             error = "Not a Mould3r mesh job file (or a different version).";
             return false;
         }
-        const bool ok = Get(f, p.edgeLength) && Get(f, p.epsilon) && Get(f, p.stopEnergy) &&
-                        Get(f, p.maxPasses) && Get(f, p.maxThreads) && Get(f, p.coarsen) &&
-                        GetVec(f, s.verts, kMaxElems) && GetVec(f, s.tris, kMaxElems) &&
-                        s.verts.size() % 3 == 0 && s.tris.size() % 3 == 0;
-        if (!ok) { error = "The mesh job file is truncated or corrupt."; return false; }
+        f.Get(p.edgeLength);
+        f.Get(p.epsilon);
+        f.Get(p.stopEnergy);
+        f.Get(p.maxPasses);
+        f.Get(p.maxThreads);
+        f.Get(p.coarsen);
+        f.GetVec(s.verts);
+        f.GetVec(s.tris);
+        if (!f.ok() || f.left() != 0 || s.verts.size() % 3 != 0 || s.tris.size() % 3 != 0)
+        {
+            error = "The mesh job file is truncated or corrupt.";
+            return false;
+        }
+        if (!std::isfinite(p.edgeLength) || !std::isfinite(p.epsilon) || !std::isfinite(p.stopEnergy) ||
+            p.maxPasses < 0 || p.maxPasses > 100000 || p.maxThreads < 0 || p.maxThreads > 4096 ||
+            p.coarsen < 0 || p.coarsen > 1)
+        {
+            error = "The mesh job file has a mesher setting out of range.";
+            return false;
+        }
+        for (double v : s.verts)
+            if (!std::isfinite(v)) { error = "The mesh job file has a vertex that isn't a number."; return false; }
+        if (!IndicesInRange(s.tris, s.VertexCount()))
+        {
+            error = "The mesh job file has a triangle that uses a vertex which doesn't exist.";
+            return false;
+        }
         return true;
     }
 
     bool WriteJobOutput(const fs::path& path, const JobResult& r, std::string& error)
     {
-        fs::path part = path;
-        part += ".part";
-        {
-            std::ofstream f(part, std::ios::binary | std::ios::trunc);
-            if (!f) { error = "Could not create the mesh result file."; return false; }
-            Put(f, kOutMagic);
-            Put(f, kVersion);
-            Put(f, r.status);
-            Put(f, r.workerSeconds);
-            PutString(f, r.message);
-            PutVec(f, r.mesh.verts);
-            PutVec(f, r.mesh.tets);
-            f.close();
-            if (!f) { error = "Could not write the mesh result file (disk full?)."; return false; }
-        }
-        std::error_code ec;
-        fs::rename(part, path, ec);   // replaces an existing file (MoveFileEx REPLACE_EXISTING on Windows)
-        if (ec) { error = "Could not finalise the mesh result file: " + ec.message(); return false; }
-        return true;
+        JobIO::Writer f(path);
+        if (!f.ok()) { error = "Could not create the mesh result file."; return false; }
+        f.Put(kOutMagic);
+        f.Put(kVersion);
+        f.Put(r.status);
+        f.Put(r.workerSeconds);
+        f.PutString(r.message);
+        f.PutVec(r.mesh.verts);
+        f.PutVec(r.mesh.tets);
+        return f.Finish("mesh result file", error);
     }
 
     bool ReadJobOutput(const fs::path& path, JobResult& r, std::string& error)
     {
         r = JobResult{};
-        std::ifstream f(path, std::ios::binary);
+        JobIO::Reader f(path);
         uint32_t magic = 0, version = 0;
-        if (!f || !Get(f, magic) || magic != kOutMagic || !Get(f, version) || version != kVersion)
+        if (!f.Get(magic) || magic != kOutMagic || !f.Get(version) || version != kVersion)
         {
             error = "The mesh result file is missing or from a different version.";
             return false;
         }
-        const bool ok = Get(f, r.status) && Get(f, r.workerSeconds) && GetString(f, r.message) &&
-                        GetVec(f, r.mesh.verts, kMaxElems) && GetVec(f, r.mesh.tets, kMaxElems) &&
-                        r.mesh.verts.size() % 3 == 0 && r.mesh.tets.size() % 4 == 0;
-        if (!ok) { error = "The mesh result file is truncated or corrupt."; return false; }
+        f.Get(r.status);
+        f.Get(r.workerSeconds);
+        f.GetString(r.message);
+        f.GetVec(r.mesh.verts);
+        f.GetVec(r.mesh.tets);
+        if (!f.ok() || f.left() != 0 || r.mesh.verts.size() % 3 != 0 || r.mesh.tets.size() % 4 != 0)
+        {
+            error = "The mesh result file is truncated or corrupt.";
+            return false;
+        }
         // Guard every index before anyone dereferences it.
-        const int32_t nv = (int32_t)r.mesh.VertexCount();
-        for (int32_t v : r.mesh.tets)
-            if (v < 0 || v >= nv) { error = "The mesh result references a vertex out of range."; return false; }
+        if (!IndicesInRange(r.mesh.tets, r.mesh.VertexCount()))
+        {
+            error = "The mesh result references a vertex out of range.";
+            return false;
+        }
         return true;
     }
+
     // ---------------------------------------------------------------------
     std::vector<float> TetMinDihedral(const Mesh& m)
     {

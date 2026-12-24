@@ -1,10 +1,13 @@
 // MeshWorker.cpp — see MeshWorker.h. No wx in this file: the worker runs
 // before (and instead of) any UI.
 #include "MeshWorker.h"
+#include "Fill3DJob.h"
+#include "SimJob.h"
 #include "TetMeshJob.h"
 
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include <string>
 
 #ifdef _WIN32
@@ -165,4 +168,47 @@ int RunMeshWorker(const std::filesystem::path& inPath, const std::filesystem::pa
     if (!TetMesh::WriteJobOutput(outPath, r, error))
         return TetMesh::StatusBadJobFile;
     return r.status;
+}
+
+int RunFillWorker(const std::filesystem::path& inPath, const std::filesystem::path& outPath)
+{
+#ifdef _WIN32
+    SilenceCrashDialogs();
+#endif
+    TetMesh::Mesh mesh;
+    Flow3D::Boundary boundary;
+    Flow3D::FillSetup setup;
+    Flow3D::FillResult r;
+    std::string error;
+    bool readOk = false;
+    try
+    {
+        readOk = Flow3D::ReadFillInput(inPath, mesh, boundary, setup, error);
+        if (readOk)
+        {
+            SimJob::ProgressWriter progress(SimJob::ProgressPath(outPath));
+            setup.progress = [&progress](double fraction, double simTimeS)
+            {
+                progress.Update(fraction, simTimeS);
+                return true;   // Cancel ends this process, so there is nothing to ask here
+            };
+            r = Flow3D::RunIsothermalFill(mesh, TetMesh::TetFaceNeighbours(mesh), boundary, setup);
+        }
+        else
+            r.message = error;
+    }
+    catch (const std::exception& e)
+    {
+        r = Flow3D::FillResult{};
+        r.message = std::string("The solver stopped: ") + e.what();
+    }
+    catch (...)
+    {
+        r = Flow3D::FillResult{};
+        r.message = "The solver stopped unexpectedly.";
+    }
+
+    if (!Flow3D::WriteFillOutput(outPath, r, error) || !readOk)
+        return TetMesh::StatusBadJobFile;
+    return 0;
 }

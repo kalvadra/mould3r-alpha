@@ -824,7 +824,7 @@ void PreviewPanel::RunTetMeshTest()
 
     TetMesh::Params prm;
     prm.edgeLength = edge;   // envelope: fTetWild default (bounding-box diagonal / 1000)
-    TetMeshOutcome o = RunTetMeshJobModal(top, surf, prm, title);
+    TetMeshOutcome o = RunTetMeshJobModal(top, ThisPC(), surf, prm, title);
 
     switch (o.kind)
     {

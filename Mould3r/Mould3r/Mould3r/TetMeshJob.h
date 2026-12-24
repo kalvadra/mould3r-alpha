@@ -12,8 +12,9 @@
 //   Stats     what the app reports about a mesh (count, volume, quality)
 //
 // JOB FILES: the app writes <job>.in, launches "Mould3r.exe --mesh-worker
-// <job>.in <job>.out" and reads <job>.out when the worker exits. Binary,
-// native endianness (same machine), each file headed by a magic + version.
+// <job>.in <job>.out" and reads <job>.out when the worker exits. Binary (see
+// JobIO.h for the layout), each file headed by a magic + version. The readers
+// check counts, settings and every index before anything uses them.
 // The worker writes <job>.out.part and renames it, so a crashed worker never
 // leaves a half-written .out behind — no .out means "the worker died".
 // ===========================================================================

@@ -102,7 +102,7 @@ namespace Flow3D
             R.message = "There is no tagged 3D mesh to fill.";
             return R;
         }
-        if (!S.viscosity || !(S.flowRateMm3s > 0.0))
+        if (!(S.viscosity.D1 > 0.0) || !(S.viscosity.tauStar > 0.0) || !(S.meltK > 0.0) || !(S.flowRateMm3s > 0.0))
         {
             R.message = "The fill needs a viscosity model and an injection rate.";
             return R;
@@ -362,7 +362,7 @@ namespace Flow3D
         // the no-flow temperature and stiffened by their frozen skin.
         auto beamEta = [&](double gd)
         {
-            const double e = thermal ? melt.eta(std::max(gd, 1.0e-3), meltK) : S.viscosity(std::max(gd, 1.0e-3));
+            const double e = thermal ? melt.eta(std::max(gd, 1.0e-3), meltK) : S.viscosity.eta(std::max(gd, 1.0e-3), S.meltK);
             return std::isfinite(e) && e > 0.0 ? e : 1.0e3;
         };
         auto tetEtaAt = [&](size_t tt, double gd)

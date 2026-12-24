@@ -153,6 +153,15 @@
     <ClCompile Include="Flow3DFill.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Fill3DJob.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="LocalJobRunner.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SimJob.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="MeshWorker.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -369,6 +378,18 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Flow3DFill.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Fill3DJob.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="JobIO.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="LocalJobRunner.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SimJob.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MeshWorker.h">

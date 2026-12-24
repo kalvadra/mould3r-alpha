@@ -3,7 +3,7 @@
 #include "MainFrame.h"
 #include "AppConfig.h"
 #include "FixtureFile.h"
-#include "MeshWorker.h"   // --mesh-worker: Mould3r relaunched as its own 3D-meshing worker
+#include "MeshWorker.h"   // --mesh-worker / --fill-worker: Mould3r relaunched as its own worker
 #include "wx/wx.h"
 
 wxIMPLEMENT_APP(MyApp);
@@ -19,13 +19,20 @@ wxIMPLEMENT_APP(MyApp);
 bool MyApp::OnInit()
 {
     // Worker mode first, before anything touches config or opens a window:
-    // this process is a meshing worker the app launched (see MeshWorker.h).
-    if (argc >= 4 && argv[1] == kMeshWorkerSwitch)
+    // this process is a meshing or fill worker the app launched (see
+    // MeshWorker.h).
+    if (argc >= 4)
     {
-        m_meshWorker = true;
-        m_meshWorkerExitCode = RunMeshWorker(std::filesystem::path(argv[2].ToStdWstring()),
-                                             std::filesystem::path(argv[3].ToStdWstring()));
-        return true;   // OnRun hands the exit code back without an event loop
+        int (*runWorker)(const std::filesystem::path&, const std::filesystem::path&) = nullptr;
+        if (argv[1] == kMeshWorkerSwitch) runWorker = &RunMeshWorker;
+        else if (argv[1] == kFillWorkerSwitch) runWorker = &RunFillWorker;
+        if (runWorker)
+        {
+            m_worker = true;
+            m_workerExitCode = runWorker(std::filesystem::path(argv[2].ToStdWstring()),
+                                         std::filesystem::path(argv[3].ToStdWstring()));
+            return true;   // OnRun hands the exit code back without an event loop
+        }
     }
 
     SetAppName("Mould3r");
@@ -60,7 +67,7 @@ bool MyApp::OnInit()
 
 int MyApp::OnRun()
 {
-    if (m_meshWorker)
-        return m_meshWorkerExitCode;
+    if (m_worker)
+        return m_workerExitCode;
     return wxApp::OnRun();
 }

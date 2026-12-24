@@ -1,34 +1,35 @@
 #pragma once
 // ===========================================================================
-// TetMeshRunner — the app side of 3D meshing: runs one mesh job in a worker
-// process (Mould3r.exe --mesh-worker, see MeshWorker.h) behind a cancellable
-// progress dialog, and turns what happened into a TetMeshOutcome.
+// TetMeshRunner — the app side of the 3D simulation jobs: writes the job file,
+// hands it to a SimJob::Runner, waits behind a cancellable progress dialog and
+// turns what came back into a TetMeshOutcome / a FillResult.
 //
-//  * The worker is this same executable, launched directly (no shell, no
-//    console window).
-//  * Windows: it's placed in a kill-on-close job object, so it can never
-//    outlive Mould3r — closing or crashing the app ends it too.
-//  * Cancel terminates the worker immediately (fTetWild has no cancel hook;
-//    a separate process makes cancel real).
+//  * WHERE the job runs is the runner's business (SimJob.h). ThisPC() is the
+//    one there is today; nothing here changes when a server is another.
 //  * Job files live in the per-user local app-data folder
-//    (%LOCALAPPDATA%\Mould3r\mesh on Windows), never next to the executable.
-//    They're removed afterwards; on a crash the input is kept so the run can
-//    be reproduced by hand.
+//    (%LOCALAPPDATA%\Mould3r\mesh and \fill on Windows), never next to the
+//    executable. They're removed afterwards; when a job fails without a result
+//    the input is kept so the run can be reproduced by hand.
 // ===========================================================================
 
 #include <wx/wx.h>
 
+#include "Flow3DFill.h"
+#include "SimJob.h"
 #include "TetMeshJob.h"
+
+// Runs jobs here, in worker processes of this same executable (LocalJobRunner).
+SimJob::Runner& ThisPC();
 
 struct TetMeshOutcome
 {
     enum class Kind
     {
         Ok,            // result.mesh holds the tet mesh
-        Failed,        // the worker ran but reported an error (result.message)
+        Failed,        // the mesher ran but reported an error (result.message)
         Cancelled,     // the user cancelled
-        Crashed,       // the worker died without writing a result (exitCode)
-        LaunchFailed   // couldn't write the job or start the worker (detail)
+        Crashed,       // the job ended without a result (exitCode)
+        LaunchFailed   // couldn't write the job or start it (detail)
     };
     Kind              kind = Kind::LaunchFailed;
     TetMesh::JobResult result;     // from the worker (Ok / Failed)
@@ -37,7 +38,16 @@ struct TetMeshOutcome
     double            wallSeconds = 0.0;
 };
 
-// Mesh `surface` in a worker process, modally, with a pulsing progress
-// dialog titled `title` (Cancel stops the worker). Blocks until done.
-TetMeshOutcome RunTetMeshJobModal(wxWindow* parent, const TetMesh::Surface& surface,
+// Mesh `surface` on `runner`, modally, with a pulsing progress dialog titled
+// `title` (Cancel stops the job). Blocks until done.
+TetMeshOutcome RunTetMeshJobModal(wxWindow* parent, SimJob::Runner& runner, const TetMesh::Surface& surface,
                                   const TetMesh::Params& params, const wxString& title);
+
+// Solve the fill `setup` on the tagged `mesh` on `runner`, modally, with a
+// progress dialog (Cancel stops the job). Blocks until done.
+// The result is the solver's own; when there is none to return, `ok` is false
+// and `cancelled` is set (the user cancelled) or `message` says what went
+// wrong (the worker crashed, couldn't be started, ...).
+Flow3D::FillResult RunFill3DJobModal(wxWindow* parent, SimJob::Runner& runner, const TetMesh::Mesh& mesh,
+                                     const Flow3D::Boundary& boundary, const Flow3D::FillSetup& setup,
+                                     const wxString& title);
