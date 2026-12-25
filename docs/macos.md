@@ -10,7 +10,7 @@ Install Apple Command Line Tools (`xcode-select --install`) and Homebrew.
 The following binary packages were used for the first native build:
 
 ```sh
-brew install cmake ninja wxwidgets opencascade glm nlohmann-json eigen manifold clipper2
+brew install cmake ninja wxwidgets opencascade glm nlohmann-json eigen manifold clipper2 openssl@3
 ```
 
 Validated versions: AppleClang 21, wxWidgets 3.3.3, OCCT 7.9.3,
@@ -40,7 +40,8 @@ cmake -S . -B build/macos -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCDT_INCLUDE_DIR="$PWD/../CDT/CDT/include" \
   -DMOULD3R_GLAD_SOURCE_DIR="$PWD/../glad-generated" \
-  -DMOULD3R_BUNDLE_SEARCH_DIRS="$(brew --prefix)/lib"
+  -DMOULD3R_BUNDLE_SEARCH_DIRS="$(brew --prefix)/lib" \
+  -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
 cmake --build build/macos --parallel 3
 ctest --test-dir build/macos --output-on-failure
 ```

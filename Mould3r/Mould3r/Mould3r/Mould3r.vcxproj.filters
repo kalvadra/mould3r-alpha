@@ -138,6 +138,9 @@
     <ClCompile Include="SceneHistory.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="PairDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ServerLink.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -333,6 +336,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="SceneHistory.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="PairDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="ServerLink.h">

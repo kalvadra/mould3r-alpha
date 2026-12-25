@@ -23,6 +23,7 @@
 #include "GLCanvas.h"
 #include "RoundedButton.h"
 #include "DesignChecks.h"    // FaceDraftParams: the draw axis / parting plane
+#include "PairDialog.h"          // the compute server's one-time code
 #include "TetMeshRunner.h"
 #include "style.h"
 
@@ -421,13 +422,15 @@ void PreviewPanel::ShowServerState()
     const ServerLink::State st = m_serverLink->GetState();
     m_flow3dServerText->SetLabel(m_serverLink->Text());
     m_flow3dServerText->SetForegroundColour(st == ServerLink::State::Ready      ? kGreen
-                                            : st == ServerLink::State::NotReady ? kAmber
-                                                                                : Style::TextMuted);
+                                            : st == ServerLink::State::Checking ? Style::TextMuted
+                                                                                : kAmber);
     m_flow3dServerText->Refresh();
-    if (m_flow3dServerText->IsShown() != server)
+    const bool pair = server && st == ServerLink::State::NotPaired;
+    if (m_flow3dServerText->IsShown() != server || m_flow3dPairBtn->IsShown() != pair)
     {
-        // The card grows or shrinks by a line: lay out up to the scrolled column.
+        // The card grows or shrinks: lay out up to the scrolled column.
         m_flow3dServerText->Show(server);
+        m_flow3dPairBtn->Show(pair);
         for (wxWindow* w = m_flow3dServerText->GetParent(); w && w != this; w = w->GetParent())
         {
             w->Layout();
@@ -436,14 +439,23 @@ void PreviewPanel::ShowServerState()
     }
 }
 
+bool PreviewPanel::PairWithServer(const wxString& why)
+{
+    PairDialog dlg(wxGetTopLevelParent(this), *m_serverLink, why);
+    return dlg.ShowModal() == wxID_OK;
+}
+
 std::shared_ptr<SimJob::Runner> PreviewPanel::PickJobRunner(const wxString& title)
 {
     const std::shared_ptr<SimJob::Runner> here(&ThisPC(), [](SimJob::Runner*) {});   // lives as long as the app
     if (!m_flow3dRunOnChoice || !m_serverLink || m_flow3dRunOnChoice->GetSelection() != RunOnServer) return here;
     wxString why;
+    auto ready = [&] { wxBusyCursor busy; return m_serverLink->Check(why); };
+    if (ready()) return m_serverLink->Runner();
+    if (m_serverLink->GetState() == ServerLink::State::NotPaired)
     {
-        wxBusyCursor busy;
-        if (m_serverLink->Check(why)) return m_serverLink->Runner();
+        if (!PairWithServer(why)) return nullptr;
+        if (ready()) return m_serverLink->Runner();
     }
     const int answer = wxMessageBox(why + "\n\nRun it in Mould3r on this PC instead, this time?", title,
                                     wxYES_NO | wxICON_QUESTION, wxGetTopLevelParent(this));

@@ -176,6 +176,7 @@
     <ClCompile Include="MaterialResolve.cpp" />
     <ClCompile Include="MaterialEditorDialog.cpp" />
     <ClCompile Include="SceneHistory.cpp" />
+    <ClCompile Include="PairDialog.cpp" />
     <ClCompile Include="ServerLink.cpp" />
     <ClCompile Include="TetMeshRunner.cpp" />
     <ClCompile Include="GLCanvas.cpp" />
@@ -247,6 +248,7 @@
     <ClInclude Include="MaterialResolve.h" />
     <ClInclude Include="MaterialEditorDialog.h" />
     <ClInclude Include="SceneHistory.h" />
+    <ClInclude Include="PairDialog.h" />
     <ClInclude Include="ServerLink.h" />
     <ClInclude Include="TetMeshRunner.h" />
     <ClInclude Include="GLCanvas.h" />

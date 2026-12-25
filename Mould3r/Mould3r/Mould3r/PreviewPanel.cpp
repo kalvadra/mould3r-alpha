@@ -1711,6 +1711,17 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
         bs->Add(m_flow3dRunOnChoice, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
         m_flow3dServerText = mutedText(" ");
         bs->Add(m_flow3dServerText, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+        m_flow3dPairBtn = new RoundedButton(body, wxID_ANY, "Pair...", wxDefaultPosition, wxSize(-1, 26));
+        m_flow3dPairBtn->SetBackgroundColour(Style::BtnSecondary);
+        m_flow3dPairBtn->SetForegroundColour(Style::TextPrimary);
+        m_flow3dPairBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+        {
+            wxString why;
+            bool ready = false;
+            { wxBusyCursor busy; ready = m_serverLink->Check(why); }
+            if (!ready && m_serverLink->GetState() == ServerLink::State::NotPaired) PairWithServer(why);
+        });
+        bs->Add(m_flow3dPairBtn, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
         m_serverLink = std::make_unique<ServerLink>([this] { ShowServerState(); });
         ShowServerState();
 

@@ -11,6 +11,7 @@
     "manifold",
     "eigen3",
     "clipper2",
-    "cdt"
+    "cdt",
+    "openssl"
   ]
 }

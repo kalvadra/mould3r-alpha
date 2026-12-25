@@ -21,6 +21,7 @@ The full license text of each component ships with this installation in the `lic
 | [GMP](https://gmplib.org/) — mini-gmp subset | Exact rational arithmetic for fTetWild (compiled into `m3tetmesh.dll`) | LGPL-3.0-or-later OR GPL-2.0-or-later |
 | [AMGCL](https://github.com/ddemidov/amgcl) 1.4.4 | Algebraic multigrid solver for the 3D fill (header-only, vendored unmodified in `core/third_party/amgcl`) | MIT |
 | [cpp-httplib](https://github.com/yhirose/cpp-httplib) 0.72.0 | Talking to the compute server (header-only, vendored unmodified in `core/third_party/httplib`) | MIT |
+| [OpenSSL](https://www.openssl.org/) 3 | Encrypted connections to the compute server | Apache-2.0 |
 
 ## Pulled in by the dependencies above
 

@@ -298,6 +298,7 @@ private:
     // server. One choice for every 3D job, remembered between sessions.
     enum RunOn { RunOnThisPC = 0, RunOnServer = 1 };
     void ShowServerState();
+    bool PairWithServer(const wxString& why);   // the dialog; true once paired
     // The chosen runner, checked to be there. If the server can't take the job,
     // says why and offers this PC instead; null when the user declines.
     std::shared_ptr<SimJob::Runner> PickJobRunner(const wxString& title);
@@ -592,6 +593,7 @@ private:
     wxTextCtrl* m_flow3dEdgeCtrl = nullptr;       // explicit edge length (mm), "auto" = from the wall
     wxChoice*     m_flow3dRunOnChoice = nullptr;  // where 3D jobs run (enum RunOn)
     wxStaticText* m_flow3dServerText = nullptr;   // the server's state, while it is the choice
+    RoundedButton* m_flow3dPairBtn = nullptr;     // shown while the server isn't paired
     std::unique_ptr<ServerLink> m_serverLink;
     RoundedButton* m_flow3dExportMeshBtn = nullptr;
 
