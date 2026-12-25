@@ -1685,7 +1685,7 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
             "\"auto\" sizes the elements from the thinnest wall and the density above. "
             "Enter a length (mm) to set it yourself.");
 
-        auto small = [body](const wxString& text)
+        auto mutedText = [body](const wxString& text)
         {
             auto* t = new wxStaticText(body, wxID_ANY, text);
             t->SetForegroundColour(Style::TextMuted);
@@ -1694,7 +1694,7 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
                 wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
             return t;
         };
-        bs->Add(small("Run on:"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
+        bs->Add(mutedText("Run on:"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
         wxArrayString places;   // in RunOn order
         places.Add("This PC");
         places.Add("Compute server on this PC");
@@ -1709,7 +1709,7 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
             ShowServerState();
         });
         bs->Add(m_flow3dRunOnChoice, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
-        m_flow3dServerText = small(" ");
+        m_flow3dServerText = mutedText(" ");
         bs->Add(m_flow3dServerText, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
         m_serverLink = std::make_unique<ServerLink>([this] { ShowServerState(); });
         ShowServerState();
