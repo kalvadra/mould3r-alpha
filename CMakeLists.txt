@@ -36,10 +36,8 @@ set(APP_SOURCES
     "${APP_SOURCE}/FeatureEmbed.cpp"
     "${APP_SOURCE}/FlowMesh.cpp"
     "${APP_SOURCE}/FlowSolver.cpp"
-    "${APP_SOURCE}/FeedNetwork.cpp"
     "${APP_SOURCE}/Midplane.cpp"
     "${APP_SOURCE}/CoupledFill.cpp"
-    "${APP_SOURCE}/GapThermal.cpp"
     "${APP_SOURCE}/FlowResultsBar.cpp"
     "${APP_SOURCE}/FillDefects.cpp"
     "${APP_SOURCE}/Warpage.cpp"
@@ -54,13 +52,18 @@ set(APP_SOURCES
     "${APP_SOURCE}/MaterialLibrary.cpp"
     "${APP_SOURCE}/MaterialResolve.cpp"
     "${APP_SOURCE}/MaterialEditorDialog.cpp"
-    "${APP_SOURCE}/TetMeshJob.cpp"
-    "${APP_SOURCE}/VolumeBoundary.cpp"
     "${APP_SOURCE}/SceneHistory.cpp"
-    "${APP_SOURCE}/Flow3DFill.cpp"
-    "${APP_SOURCE}/Fill3DJob.cpp"
-    "${APP_SOURCE}/MeshWorker.cpp"
     "${APP_SOURCE}/TetMeshRunner.cpp"
+    "${APP_SOURCE}/ServerLink.cpp"
+    "${APP_SOURCE}/TransformGizmo.cpp"
+    "${APP_SOURCE}/NavCube.cpp"
+    "${APP_SOURCE}/DimensionInput.cpp"
+    "${APP_SOURCE}/ToolPanels.cpp"
+    "${APP_SOURCE}/CanvasToast.cpp"
+    "${APP_SOURCE}/TransformPanel.cpp"
+    "${APP_SOURCE}/MachineFile.cpp"
+    "${APP_SOURCE}/MachineDialogs.cpp"
+    "${APP_SOURCE}/MachinePartDialogs.cpp"
     "${APP_SOURCE}/GLCanvas.cpp"
     "${APP_SOURCE}/GLLoader.cpp"
     "${APP_SOURCE}/GridRenderer.cpp"
@@ -96,19 +99,24 @@ set(APP_SOURCES
     "${APP_SOURCE}/VentFeature.cpp"
     "${APP_SOURCE}/WindowEffects.cpp"
 )
+# The 3D simulation and network code shared with the compute server (submodule).
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/core/CMakeLists.txt")
+    message(FATAL_ERROR "The shared code is missing. Run: git submodule update --init")
+endif()
+add_subdirectory(core)
 add_executable(Mould3r MACOSX_BUNDLE ${APP_SOURCES})
-target_include_directories(Mould3r PRIVATE "${APP_SOURCE}" "${APP_SOURCE}/third_party/amgcl" "${OpenCASCADE_INCLUDE_DIR}" "${CDT_INCLUDE_DIR}")
-target_link_libraries(Mould3r PRIVATE ${wxWidgets_LIBRARIES} OpenGL::GL mould3r_glad
+target_include_directories(Mould3r PRIVATE "${APP_SOURCE}" "${OpenCASCADE_INCLUDE_DIR}" "${CDT_INCLUDE_DIR}")
+target_link_libraries(Mould3r PRIVATE m3core ${wxWidgets_LIBRARIES} OpenGL::GL mould3r_glad
     glm::glm nlohmann_json::nlohmann_json Eigen3::Eigen manifold::manifold Clipper2::Clipper2
     ${OpenCASCADE_FoundationClasses_LIBRARIES} ${OpenCASCADE_ModelingData_LIBRARIES}
     ${OpenCASCADE_ModelingAlgorithms_LIBRARIES} TKDESTEP TKDESTL)
 
 option(MOULD3R_BUILD_TETMESH "Build optional fTetWild mesher (downloads upstream dependencies)" OFF)
 if(MOULD3R_BUILD_TETMESH)
-    add_subdirectory("${APP_SOURCE}/third_party/m3tetmesh")
-    target_include_directories(Mould3r PRIVATE "${APP_SOURCE}/third_party/m3tetmesh")
-    target_compile_definitions(Mould3r PRIVATE M3_HAVE_TETMESH)
-    target_link_libraries(Mould3r PRIVATE m3tetmesh)
+    add_subdirectory(core/third_party/m3tetmesh)
+    target_include_directories(m3core PRIVATE core/third_party/m3tetmesh)
+    target_compile_definitions(m3core PRIVATE M3_HAVE_TETMESH)
+    target_link_libraries(m3core PRIVATE m3tetmesh)
 endif()
 
 if(APPLE)
@@ -149,12 +157,4 @@ if(BUILD_TESTING)
     add_test(NAME geometry_smoke COMMAND mould3r_geometry_smoke
         "${CMAKE_CURRENT_SOURCE_DIR}/Mould3r/Mould3r/fixtures/DemoFixture/demo.fixture"
         "${CMAKE_CURRENT_BINARY_DIR}/test-output")
-
-    # The 3D worker job files: no wx / GL / OCC, solver and file code only.
-    add_executable(mould3r_fill_job_test tests/fill_job_test.cpp
-        "${APP_SOURCE}/Fill3DJob.cpp" "${APP_SOURCE}/Flow3DFill.cpp" "${APP_SOURCE}/TetMeshJob.cpp"
-        "${APP_SOURCE}/MeshWorker.cpp" "${APP_SOURCE}/FeedNetwork.cpp" "${APP_SOURCE}/GapThermal.cpp")
-    target_include_directories(mould3r_fill_job_test PRIVATE "${APP_SOURCE}" "${APP_SOURCE}/third_party/amgcl")
-    target_link_libraries(mould3r_fill_job_test PRIVATE glm::glm Eigen3::Eigen)
-    add_test(NAME fill_job COMMAND mould3r_fill_job_test "${CMAKE_CURRENT_BINARY_DIR}/fill-job-test")
 endif()

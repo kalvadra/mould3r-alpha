@@ -11,6 +11,7 @@
 #include "MaterialResolve.h" // library material -> solver properties + derived / fallback notes
 #include "MaterialEditorDialog.h" // "+" buttons: add a material to the library
 #include "TetMeshJob.h"      // 3D mesher: surface weld, stats
+#include "AppConfig.h"         // where 3D jobs run
 #include "TetMeshRunner.h"   // 3D mesher: worker process
 #include <wx/textdlg.h>
 #include "RoundedButton.h"
@@ -824,7 +825,9 @@ void PreviewPanel::RunTetMeshTest()
 
     TetMesh::Params prm;
     prm.edgeLength = edge;   // envelope: fTetWild default (bounding-box diagonal / 1000)
-    TetMeshOutcome o = RunTetMeshJobModal(top, ThisPC(), surf, prm, title);
+    const std::shared_ptr<SimJob::Runner> runner = PickJobRunner(title);
+    if (!runner) return;
+    TetMeshOutcome o = RunTetMeshJobModal(top, *runner, surf, prm, title);
 
     switch (o.kind)
     {
@@ -1681,6 +1684,35 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
         m_flow3dEdgeCtrl->SetToolTip(
             "\"auto\" sizes the elements from the thinnest wall and the density above. "
             "Enter a length (mm) to set it yourself.");
+
+        auto small = [body](const wxString& text)
+        {
+            auto* t = new wxStaticText(body, wxID_ANY, text);
+            t->SetForegroundColour(Style::TextMuted);
+            t->SetBackgroundColour(Style::CardBg);
+            t->SetFont(wxFont(Style::Ui(8), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL,
+                wxFONTWEIGHT_NORMAL, false, "Segoe UI"));
+            return t;
+        };
+        bs->Add(small("Run on:"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
+        wxArrayString places;   // in RunOn order
+        places.Add("This PC");
+        places.Add("Compute server on this PC");
+        m_flow3dRunOnChoice = new wxChoice(body, wxID_ANY, wxDefaultPosition, wxDefaultSize, places);
+        m_flow3dRunOnChoice->SetSelection(AppConfig::LoadString("run3DOn") == "server" ? RunOnServer : RunOnThisPC);
+        m_flow3dRunOnChoice->SetToolTip(
+            "Where 3D meshing and fills are computed: in Mould3r's own worker process, or by "
+            "the Mould3r Compute Server. The mesher and solver are the same in both.");
+        m_flow3dRunOnChoice->Bind(wxEVT_CHOICE, [this](wxCommandEvent&)
+        {
+            AppConfig::SaveString("run3DOn", m_flow3dRunOnChoice->GetSelection() == RunOnServer ? "server" : "thisPC");
+            ShowServerState();
+        });
+        bs->Add(m_flow3dRunOnChoice, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+        m_flow3dServerText = small(" ");
+        bs->Add(m_flow3dServerText, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+        m_serverLink = std::make_unique<ServerLink>([this] { ShowServerState(); });
+        ShowServerState();
 
         auto* note = new wxStaticText(body, wxID_ANY,
             "Start meshes (or reuses the mesh if its\n"

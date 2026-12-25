@@ -35,6 +35,7 @@ Alternatively, provide a glad 1.x CMake package exporting `glad::glad`.
 From the repository root:
 
 ```sh
+git submodule update --init
 cmake -S . -B build/macos -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCDT_INCLUDE_DIR="$PWD/../CDT/CDT/include" \

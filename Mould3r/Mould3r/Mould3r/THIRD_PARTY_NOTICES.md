@@ -19,7 +19,8 @@ The full license text of each component ships with this installation in the `lic
 | [GLM](https://github.com/g-truc/glm) | Math library | MIT |
 | [fTetWild](https://github.com/wildmeshing/fTetWild) | 3D tetrahedral meshing (built into `m3tetmesh.dll`, used by the mesh worker) | MPL-2.0 |
 | [GMP](https://gmplib.org/) — mini-gmp subset | Exact rational arithmetic for fTetWild (compiled into `m3tetmesh.dll`) | LGPL-3.0-or-later OR GPL-2.0-or-later |
-| [AMGCL](https://github.com/ddemidov/amgcl) 1.4.4 | Algebraic multigrid solver for the 3D fill (header-only, vendored unmodified in `third_party/amgcl`) | MIT |
+| [AMGCL](https://github.com/ddemidov/amgcl) 1.4.4 | Algebraic multigrid solver for the 3D fill (header-only, vendored unmodified in `core/third_party/amgcl`) | MIT |
+| [cpp-httplib](https://github.com/yhirose/cpp-httplib) 0.72.0 | Talking to the compute server (header-only, vendored unmodified in `core/third_party/httplib`) | MIT |
 
 ## Pulled in by the dependencies above
 
@@ -60,6 +61,6 @@ The full license text of each component ships with this installation in the `lic
 - **Icons** in `res/icons/`: from [Tabler Icons](https://tabler.io/icons) (MIT).
 - **Microsoft Visual C++ Redistributable** (`vc_redist.x64.exe`): redistributed under Microsoft's Visual Studio license terms. It is a compiler runtime, so it falls under GPL-3.0's System Library provision.
 
-The 3D mesher (`m3tetmesh.dll`) is built by `third_party/m3tetmesh/build_windows.bat` from fTetWild at a pinned commit, with GMP's rationals supplied by mini-gmp from the official GMP 6.3.0 release (checksum-verified). fTetWild's other dependencies come in through its own build at the versions it pins, and the script collects all their license files into `third_party/m3tetmesh/out/licenses/` for the installer. TetGen (AGPL) and Triangle are **not** built or linked: the libigl TetGen module and Geogram's Triangle support are switched off.
+The 3D mesher (`m3tetmesh.dll`) is built by `core/third_party/m3tetmesh/build_windows.bat` from fTetWild at a pinned commit, with GMP's rationals supplied by mini-gmp from the official GMP 6.3.0 release (checksum-verified). fTetWild's other dependencies come in through its own build at the versions it pins, and the script collects all their license files into `core/third_party/m3tetmesh/out/licenses/` for the installer. TetGen (AGPL) and Triangle are **not** built or linked: the libigl TetGen module and Geogram's Triangle support are switched off.
 
 The dependency list reflects Mould3r's `vcpkg.json` and each port's default features. If you enable extra features (for example OCCT `tbb`, `freeimage` or `vtk`), add their licenses here.

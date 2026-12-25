@@ -24,6 +24,7 @@
     <ProjectGuid>{cf22f2b1-a1a3-4e77-bfb8-6474dd158134}</ProjectGuid>
     <RootNamespace>Mould3r</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <CoreDir>$(MSBuildThisFileDirectory)..\..\..\core\</CoreDir>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
@@ -55,7 +56,11 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
   </ImportGroup>
+  <!-- The 3D simulation and network code shared with the compute server: the
+       core submodule (mould3r-core) at the top of the repository. -->
   <ImportGroup Label="Shared">
+    <Import Project="$(CoreDir)m3sim\m3sim.vcxitems" Label="Shared" Condition="Exists('$(CoreDir)m3sim\m3sim.vcxitems')" />
+    <Import Project="$(CoreDir)m3net\m3net.vcxitems" Label="Shared" Condition="Exists('$(CoreDir)m3net\m3net.vcxitems')" />
   </ImportGroup>
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
@@ -137,35 +142,13 @@
       <AdditionalDependencies>$(CoreLibraryDependencies);%(AdditionalDependencies);</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
-  <!-- ===================================================================
-       3D mesher: m3tetmesh.dll (fTetWild), built by
-       third_party\m3tetmesh\build_windows.bat. OPTIONAL: until
-       out\lib\m3tetmesh.lib exists this block is inactive, Mould3r builds
-       exactly as before, and the mesh worker reports the mesher as not built.
-       Once built: the header path + M3_HAVE_TETMESH, the import library,
-       DELAY-LOADED (only the mesh-worker process ever loads it), and a
-       post-build copy of m3tetmesh.dll next to Mould3r.exe.
-       One Release DLL serves both configurations (plain C interface).
-       =================================================================== -->
-  <PropertyGroup>
-    <M3TetMeshDir>$(ProjectDir)third_party\m3tetmesh\</M3TetMeshDir>
-    <M3TetMeshOut>$(M3TetMeshDir)out\</M3TetMeshOut>
-    <M3HaveTetMesh Condition="Exists('$(M3TetMeshOut)lib\m3tetmesh.lib')">true</M3HaveTetMesh>
-  </PropertyGroup>
-  <ItemDefinitionGroup Condition="'$(Platform)'=='x64' And '$(M3HaveTetMesh)'=='true'">
-    <ClCompile>
-      <AdditionalIncludeDirectories>$(M3TetMeshDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>M3_HAVE_TETMESH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-    </ClCompile>
-    <Link>
-      <AdditionalDependencies>$(M3TetMeshOut)lib\m3tetmesh.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <DelayLoadDLLs>m3tetmesh.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
-    </Link>
-    <PostBuildEvent>
-      <Command>xcopy /y /d /q "$(M3TetMeshOut)bin\*.dll" "$(OutDir)"</Command>
-      <Message>Copying the 3D mesher DLL next to Mould3r.exe</Message>
-    </PostBuildEvent>
-  </ItemDefinitionGroup>
+  <!-- The 3D mesher (optional): does nothing until it has been built. -->
+  <Import Project="$(CoreDir)third_party\m3tetmesh\m3tetmesh.props" Condition="Exists('$(CoreDir)third_party\m3tetmesh\m3tetmesh.props')" />
+  <Target Name="CheckCore" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(CoreDir)m3sim\m3sim.vcxitems')" Text="The shared code is missing. Run in the repository folder:  git submodule update --init" />
+    <!-- A copy left beside the app's own files would be used instead of the shared one. -->
+    <Error Condition="Exists('$(ProjectDir)SimJob.h') Or Exists('$(ProjectDir)Flow3DFill.h') Or Exists('$(ProjectDir)TetMeshJob.h')" Text="Old copies of the shared code are still in the project folder. Run switch-to-core.bat in the repository folder." />
+  </Target>
   <ItemGroup>
     <ClCompile Include="AboutDialog.cpp" />
     <ClCompile Include="AppConfig.cpp" />
@@ -176,10 +159,8 @@
     <ClCompile Include="FeatureEmbed.cpp" />
     <ClCompile Include="FlowMesh.cpp" />
     <ClCompile Include="FlowSolver.cpp" />
-    <ClCompile Include="FeedNetwork.cpp" />
     <ClCompile Include="Midplane.cpp" />
     <ClCompile Include="CoupledFill.cpp" />
-    <ClCompile Include="GapThermal.cpp" />
     <ClCompile Include="FlowResultsBar.cpp" />
     <ClCompile Include="FillDefects.cpp" />
     <ClCompile Include="Warpage.cpp" />
@@ -194,25 +175,8 @@
     <ClCompile Include="MaterialLibrary.cpp" />
     <ClCompile Include="MaterialResolve.cpp" />
     <ClCompile Include="MaterialEditorDialog.cpp" />
-    <ClCompile Include="TetMeshJob.cpp" />
-    <ClCompile Include="VolumeBoundary.cpp" />
     <ClCompile Include="SceneHistory.cpp" />
-    <!-- The 3D fill solver: AMGCL (header-only, third_party\amgcl) with
-         OpenMP. Optimised even in Debug (an unoptimised AMG solve is ~30x
-         slower), which needs /Zi instead of /ZI and no /RTC for this file. -->
-    <ClCompile Include="Flow3DFill.cpp">
-      <AdditionalIncludeDirectories>$(ProjectDir)third_party\amgcl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
-      <OpenMPSupport>true</OpenMPSupport>
-      <Optimization Condition="'$(Configuration)'=='Debug'">MaxSpeed</Optimization>
-      <BasicRuntimeChecks Condition="'$(Configuration)'=='Debug'">Default</BasicRuntimeChecks>
-      <DebugInformationFormat Condition="'$(Configuration)'=='Debug'">ProgramDatabase</DebugInformationFormat>
-      <SupportJustMyCode Condition="'$(Configuration)'=='Debug'">false</SupportJustMyCode>
-    </ClCompile>
-    <ClCompile Include="Fill3DJob.cpp" />
-    <ClCompile Include="LocalJobRunner.cpp" />
-    <ClCompile Include="MeshWorker.cpp" />
-    <ClCompile Include="SimJob.cpp" />
+    <ClCompile Include="ServerLink.cpp" />
     <ClCompile Include="TetMeshRunner.cpp" />
     <ClCompile Include="GLCanvas.cpp" />
     <ClCompile Include="GLLoader.cpp" />
@@ -266,18 +230,14 @@
     <ClInclude Include="CreateFixtureDialog.h" />
     <ClInclude Include="DesignChecks.h" />
     <ClInclude Include="FeatureEmbed.h" />
-    <ClInclude Include="MeshGrid.h" />
     <ClInclude Include="FlowMesh.h" />
     <ClInclude Include="FlowSolver.h" />
-    <ClInclude Include="FeedNetwork.h" />
     <ClInclude Include="Midplane.h" />
     <ClInclude Include="CoupledFill.h" />
-    <ClInclude Include="GapThermal.h" />
     <ClInclude Include="FlowResultsBar.h" />
     <ClInclude Include="FillDefects.h" />
     <ClInclude Include="Warpage.h" />
     <ClInclude Include="ResultsDetails.h" />
-    <ClInclude Include="TestMaterial.h" />
     <ClInclude Include="FileImporter.h" />
     <ClInclude Include="FixtureCanvas.h" />
     <ClInclude Include="FixtureEditor.h" />
@@ -286,15 +246,8 @@
     <ClInclude Include="MaterialLibrary.h" />
     <ClInclude Include="MaterialResolve.h" />
     <ClInclude Include="MaterialEditorDialog.h" />
-    <ClInclude Include="TetMeshJob.h" />
-    <ClInclude Include="VolumeBoundary.h" />
     <ClInclude Include="SceneHistory.h" />
-    <ClInclude Include="Flow3DFill.h" />
-    <ClInclude Include="Fill3DJob.h" />
-    <ClInclude Include="JobIO.h" />
-    <ClInclude Include="LocalJobRunner.h" />
-    <ClInclude Include="MeshWorker.h" />
-    <ClInclude Include="SimJob.h" />
+    <ClInclude Include="ServerLink.h" />
     <ClInclude Include="TetMeshRunner.h" />
     <ClInclude Include="GLCanvas.h" />
     <ClInclude Include="GLLoader.h" />

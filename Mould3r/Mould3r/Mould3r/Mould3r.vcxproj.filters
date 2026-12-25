@@ -48,16 +48,10 @@
     <ClCompile Include="FlowSolver.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="FeedNetwork.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="Midplane.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="CoupledFill.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="GapThermal.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="FlowResultsBar.cpp">
@@ -141,28 +135,10 @@
     <ClCompile Include="MaterialEditorDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="TetMeshJob.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="VolumeBoundary.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="SceneHistory.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Flow3DFill.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Fill3DJob.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="LocalJobRunner.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="SimJob.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="MeshWorker.cpp">
+    <ClCompile Include="ServerLink.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="TetMeshRunner.cpp">
@@ -269,25 +245,16 @@
     <ClInclude Include="FeatureEmbed.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="MeshGrid.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="FlowMesh.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="FlowSolver.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="FeedNetwork.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="Midplane.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CoupledFill.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="GapThermal.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="FlowResultsBar.h">
@@ -300,9 +267,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="ResultsDetails.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="TestMaterial.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MainFrame.h">
@@ -368,31 +332,10 @@
     <ClInclude Include="MaterialEditorDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="TetMeshJob.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="VolumeBoundary.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="SceneHistory.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Flow3DFill.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Fill3DJob.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="JobIO.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="LocalJobRunner.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="SimJob.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="MeshWorker.h">
+    <ClInclude Include="ServerLink.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="TetMeshRunner.h">

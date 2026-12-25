@@ -4,8 +4,8 @@
 // hands it to a SimJob::Runner, waits behind a cancellable progress dialog and
 // turns what came back into a TetMeshOutcome / a FillResult.
 //
-//  * WHERE the job runs is the runner's business (SimJob.h). ThisPC() is the
-//    one there is today; nothing here changes when a server is another.
+//  * WHERE the job runs is the runner's business (SimJob.h): ThisPC() here, or
+//    the compute server's (ServerLink).
 //  * Job files live in the per-user local app-data folder
 //    (%LOCALAPPDATA%\Mould3r\mesh and \fill on Windows), never next to the
 //    executable. They're removed afterwards; when a job fails without a result

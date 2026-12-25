@@ -6,6 +6,7 @@
 #include <vector>
 #include <unordered_map>
 #include <functional>
+#include <memory>
 
 #include <opencascade/TopoDS_Shape.hxx>  // shot BREP, stored for face checks
 
@@ -25,6 +26,7 @@
 #include "TetMeshJob.h"      // TetMesh::Mesh / Stats — the 3D Flow Analysis volume mesh
 #include "VolumeBoundary.h"  // Flow3D::Boundary — its inlet / vent / parting / wall tags
 #include "Flow3DFill.h"      // Flow3D::FillResult — the 3D fill
+#include "ServerLink.h"      // the compute server, when 3D jobs run there
 
 #include <glm/glm.hpp>      // cached half bounds (perimeter of the cast bases)
 
@@ -292,7 +294,15 @@ private:
     // The fill stage of Run3DFlow: the isothermal 3D fill on the stored,
     // tagged mesh (worker thread, progress + cancel). False when it couldn't
     // run or was cancelled (m_fill3d says which).
-    bool RunFill3D(const TestMaterial::CrossWLF& viscosity, const Flow3D::FillSetup::Thermal& thermal,
+    // Where 3D meshing and fills run: this PC's worker process, or the compute
+    // server. One choice for every 3D job, remembered between sessions.
+    enum RunOn { RunOnThisPC = 0, RunOnServer = 1 };
+    void ShowServerState();
+    // The chosen runner, checked to be there. If the server can't take the job,
+    // says why and offers this PC instead; null when the user declines.
+    std::shared_ptr<SimJob::Runner> PickJobRunner(const wxString& title);
+
+    bool RunFill3D(SimJob::Runner& runner, const TestMaterial::CrossWLF& viscosity, const Flow3D::FillSetup::Thermal& thermal,
                    const Flow3D::FillSetup::Pack& pack, double fillTimeS, double meltC,
                    double maxPressureMPa, const wxString& title);
     // Pick up a new 3D fill: restart the timeline, fix the legend ranges.
@@ -580,6 +590,9 @@ private:
     wxTextCtrl* m_flow3dHoldTimeCtrl = nullptr;   // hold time (s); 0 = until the gates freeze
     wxChoice*   m_flow3dDensityChoice = nullptr;  // elements across the thinnest wall
     wxTextCtrl* m_flow3dEdgeCtrl = nullptr;       // explicit edge length (mm), "auto" = from the wall
+    wxChoice*     m_flow3dRunOnChoice = nullptr;  // where 3D jobs run (enum RunOn)
+    wxStaticText* m_flow3dServerText = nullptr;   // the server's state, while it is the choice
+    std::unique_ptr<ServerLink> m_serverLink;
     RoundedButton* m_flow3dExportMeshBtn = nullptr;
 
     // Sim Viewer "3D mesh" section-plane controls (in the results bar, shown

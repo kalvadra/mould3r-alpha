@@ -4,9 +4,9 @@
 // with its section plane, the mesh export and the card's report.
 //
 // The mesh is made by fTetWild and the fill is solved by Flow3DFill, both in
-// a worker process (TetMeshRunner / MeshWorker); everything here is app-side:
-// choosing the surface and the element size, setting up the fill, keeping the
-// results, and showing them.
+// a worker process here or on the compute server (TetMeshRunner / SimJob);
+// everything here is app-side: choosing the surface and the element size,
+// setting up the fill, keeping the results, and showing them.
 // ===========================================================================
 #include "PreviewPanel.h"   // wx first
 
@@ -411,6 +411,46 @@ void PreviewPanel::TagVolumeBoundary()
 }
 
 // ---------------------------------------------------------------------------
+// Where 3D jobs run.
+// ---------------------------------------------------------------------------
+void PreviewPanel::ShowServerState()
+{
+    if (!m_flow3dRunOnChoice || !m_flow3dServerText || !m_serverLink) return;
+    const bool server = m_flow3dRunOnChoice->GetSelection() == RunOnServer;
+    m_serverLink->Watch(server);
+    const ServerLink::State st = m_serverLink->GetState();
+    m_flow3dServerText->SetLabel(m_serverLink->Text());
+    m_flow3dServerText->SetForegroundColour(st == ServerLink::State::Ready      ? kGreen
+                                            : st == ServerLink::State::NotReady ? kAmber
+                                                                                : Style::TextMuted);
+    m_flow3dServerText->Refresh();
+    if (m_flow3dServerText->IsShown() != server)
+    {
+        // The card grows or shrinks by a line: lay out up to the scrolled column.
+        m_flow3dServerText->Show(server);
+        for (wxWindow* w = m_flow3dServerText->GetParent(); w && w != this; w = w->GetParent())
+        {
+            w->Layout();
+            if (auto* sw = dynamic_cast<wxScrolledWindow*>(w)) { sw->FitInside(); break; }
+        }
+    }
+}
+
+std::shared_ptr<SimJob::Runner> PreviewPanel::PickJobRunner(const wxString& title)
+{
+    const std::shared_ptr<SimJob::Runner> here(&ThisPC(), [](SimJob::Runner*) {});   // lives as long as the app
+    if (!m_flow3dRunOnChoice || !m_serverLink || m_flow3dRunOnChoice->GetSelection() != RunOnServer) return here;
+    wxString why;
+    {
+        wxBusyCursor busy;
+        if (m_serverLink->Check(why)) return m_serverLink->Runner();
+    }
+    const int answer = wxMessageBox(why + "\n\nRun it in Mould3r on this PC instead, this time?", title,
+                                    wxYES_NO | wxICON_QUESTION, wxGetTopLevelParent(this));
+    return answer == wxYES ? here : nullptr;
+}
+
+// ---------------------------------------------------------------------------
 // Start: the mesh stage.
 // ---------------------------------------------------------------------------
 void PreviewPanel::Run3DFlow()
@@ -532,6 +572,8 @@ void PreviewPanel::Run3DFlow()
     const bool reuse = m_volMesh.ready() && m_volMesh.fullShot == fullShot &&
                        std::fabs(m_volMesh.edgeMm - edge) <= 1e-9 * edge &&
                        std::fabs(m_volMesh.epsMm - eps) <= 1e-9 * eps;
+    const std::shared_ptr<SimJob::Runner> runner = PickJobRunner(title);   // for the mesh and the fill
+    if (!runner) return;
     if (!reuse)
     {
         const double estTets = EstimateTets(srcVol, edge);
@@ -549,7 +591,7 @@ void PreviewPanel::Run3DFlow()
         TetMesh::Params prm;
         prm.edgeLength = edge;
         prm.epsilon = eps;
-        TetMeshOutcome o = RunTetMeshJobModal(top, ThisPC(), surf, prm, title);
+        TetMeshOutcome o = RunTetMeshJobModal(top, *runner, surf, prm, title);
         switch (o.kind)
         {
         case TetMeshOutcome::Kind::Cancelled:
@@ -630,7 +672,7 @@ void PreviewPanel::Run3DFlow()
     m_fill3dLimitMPa = maxP;
     m_fill3dMaxShear = poly.maxShearRate;
     m_fill3dMouldC = mouldC;
-    const bool ran = RunFill3D(poly.viscosity, thermal, pack, fillTime, meltC, maxP, title);
+    const bool ran = RunFill3D(*runner, poly.viscosity, thermal, pack, fillTime, meltC, maxP, title);
     if (m_fill3d.cancelled) return;   // keep the previous results on the card
     if (!ran)
     {
@@ -754,7 +796,7 @@ void PreviewPanel::Run3DFlow()
 // ---------------------------------------------------------------------------
 // The 3D fill (worker process, progress + cancel; see TetMeshRunner).
 // ---------------------------------------------------------------------------
-bool PreviewPanel::RunFill3D(const TestMaterial::CrossWLF& viscosity, const Flow3D::FillSetup::Thermal& thermal,
+bool PreviewPanel::RunFill3D(SimJob::Runner& runner, const TestMaterial::CrossWLF& viscosity, const Flow3D::FillSetup::Thermal& thermal,
                              const Flow3D::FillSetup::Pack& pack, double fillTimeS, double meltC,
                              double maxPressureMPa, const wxString& title)
 {
@@ -829,7 +871,7 @@ bool PreviewPanel::RunFill3D(const TestMaterial::CrossWLF& viscosity, const Flow
     }
 
     // ---- Run it in the worker process ------------------------------------------------
-    m_fill3d = RunFill3DJobModal(wxGetTopLevelParent(this), ThisPC(), V.mesh, V.boundary, S, title);
+    m_fill3d = RunFill3DJobModal(wxGetTopLevelParent(this), runner, V.mesh, V.boundary, S, title);
     if (!m_fill3d.ok || m_fill3d.cancelled) return false;
     m_hasFill3d = true;
     OnFill3DChanged();

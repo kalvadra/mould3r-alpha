@@ -51,12 +51,18 @@ Mould3r is a Visual Studio project that uses [vcpkg](https://vcpkg.io/) in manif
 
 ### Build steps
 
-1. Clone the repo.
-2. Open `Mould3r.sln` in Visual Studio.
+1. Clone the repo with its submodule, the simulation code shared with the compute server: `git clone --recursive https://github.com/kalvadra/mould3r-alpha`. In a clone you already have, run `git submodule update --init`. GitHub's "Download ZIP" leaves the submodule out.
+2. Open `Mould3r/Mould3r/Mould3r.slnx` in Visual Studio.
 3. Make sure vcpkg manifest mode is enabled for the project (the repo already includes `vcpkg.json` in the project root).
 4. Build in **Release | x64**. The first build will take a while — OpenCascade is sizeable.
 
+For 3D meshing, open the "x64 Native Tools Command Prompt for VS", run `core\third_party\m3tetmesh\build_windows.bat` once, then rebuild. Without it Mould3r still builds, but the 3D Flow Analysis can't mesh.
+
 The executable is produced in the usual MSBuild output folder. On first run Mould3r looks for a `fixtures/` folder next to the executable; drop your `.fixture` files in there and they'll show up in the fixture picker.
+
+### Compute server (optional)
+
+3D meshing and fills can also run in the [Mould3r Compute Server](https://github.com/kalvadra/mould3r-server). For now it has to be on the same PC: start it, then choose it under **Run on** in the 3D Flow Analysis card.
 
 ### macOS (Apple Silicon)
 
@@ -96,10 +102,12 @@ Mould3r.*                wxApp entry point
 MouldFeature.*           Vent / Sprue / Runner / Gate feature types
 ProjectFile.*            .mould3r project file format (full scene snapshot)
 RotateDialog.* / ScaleDialog.* / TranslateDialog.*   Transform input dialogs
+ServerLink.*             Finds the compute server and sends it 3D jobs
 shaders.*                GLSL source and shader program wrappers
 StartupDialog.*          Fixture picker dialog
 style.h                  Centralised colour palette
 VentFeature.*            Vent geometry construction
+core/                    Submodule: 3D meshing, fill solver and server protocol, shared with the server
 ```
 
 ## Roadmap
