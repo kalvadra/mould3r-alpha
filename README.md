@@ -62,7 +62,7 @@ The executable is produced in the usual MSBuild output folder. On first run Moul
 
 ### Compute server (optional)
 
-3D meshing and fills can also run in the [Mould3r Compute Server](https://github.com/kalvadra/mould3r-server). For now it has to be on the same PC: start it, choose it under **Run on** in the 3D Flow Analysis card, press **Pair...** and type the one-time code from the server's window.
+3D meshing and fills can also run in the [Mould3r Compute Server](https://github.com/kalvadra/mould3r-server), on the same PC or another one on your network. Start it there, choose **Compute server** under **Run on** in the 3D Flow Analysis card, and press **Choose server...** to pick it and pair with it.
 
 ### macOS (Apple Silicon)
 
@@ -102,7 +102,8 @@ Mould3r.*                wxApp entry point
 MouldFeature.*           Vent / Sprue / Runner / Gate feature types
 ProjectFile.*            .mould3r project file format (full scene snapshot)
 RotateDialog.* / ScaleDialog.* / TranslateDialog.*   Transform input dialogs
-ServerLink.*, PairDialog.* Finds the compute server, pairs with it and sends it 3D jobs
+ServerLink.*             The chosen compute server: finds it, pairs with it, sends it 3D jobs
+ServerDialog.*, PairDialog.* Choose a server; type its pairing code
 shaders.*                GLSL source and shader program wrappers
 StartupDialog.*          Fixture picker dialog
 style.h                  Centralised colour palette

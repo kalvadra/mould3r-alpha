@@ -56,6 +56,7 @@ set(APP_SOURCES
     "${APP_SOURCE}/TetMeshRunner.cpp"
     "${APP_SOURCE}/ServerLink.cpp"
     "${APP_SOURCE}/PairDialog.cpp"
+    "${APP_SOURCE}/ServerDialog.cpp"
     "${APP_SOURCE}/TransformGizmo.cpp"
     "${APP_SOURCE}/NavCube.cpp"
     "${APP_SOURCE}/DimensionInput.cpp"

@@ -141,6 +141,9 @@
     <ClCompile Include="PairDialog.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ServerDialog.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="ServerLink.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -339,6 +342,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="PairDialog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ServerDialog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="ServerLink.h">

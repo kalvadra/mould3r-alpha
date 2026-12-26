@@ -23,6 +23,7 @@
 #include "GLCanvas.h"
 #include "RoundedButton.h"
 #include "DesignChecks.h"    // FaceDraftParams: the draw axis / parting plane
+#include "ServerDialog.h"        // which compute server
 #include "PairDialog.h"          // the compute server's one-time code
 #include "TetMeshRunner.h"
 #include "style.h"
@@ -430,6 +431,7 @@ void PreviewPanel::ShowServerState()
     {
         // The card grows or shrinks: lay out up to the scrolled column.
         m_flow3dServerText->Show(server);
+        m_flow3dServerBtn->Show(server);
         m_flow3dPairBtn->Show(pair);
         for (wxWindow* w = m_flow3dServerText->GetParent(); w && w != this; w = w->GetParent())
         {
@@ -437,6 +439,20 @@ void PreviewPanel::ShowServerState()
             if (auto* sw = dynamic_cast<wxScrolledWindow*>(w)) { sw->FitInside(); break; }
         }
     }
+}
+
+void PreviewPanel::ChooseServer()
+{
+    ServerDialog dlg(wxGetTopLevelParent(this), *m_serverLink);
+    if (dlg.ShowModal() == wxID_OK) PairIfNeeded();
+}
+
+void PreviewPanel::PairIfNeeded()
+{
+    wxString why;
+    bool ready = false;
+    { wxBusyCursor busy; ready = m_serverLink->Check(why); }
+    if (!ready && m_serverLink->GetState() == ServerLink::State::NotPaired) PairWithServer(why);
 }
 
 bool PreviewPanel::PairWithServer(const wxString& why)

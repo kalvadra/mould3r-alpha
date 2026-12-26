@@ -12,10 +12,15 @@
 
 #include "AppPaths.h"
 #include "AppConfig.h"
+#include "Discovery.h"
 
 namespace
 {
-    constexpr const char* kHost = "127.0.0.1";
+    constexpr const char* kThisPC = "127.0.0.1";
+
+    std::string Join(const std::string& host, int port) { return host + ":" + std::to_string(port); }
+    bool OnThisPC(const std::string& address) { return address.rfind(std::string(kThisPC) + ":", 0) == 0; }
+    wxString W(const std::string& s) { return wxString::FromUTF8(s.c_str()); }
 }
 
 struct ServerLink::Shared
@@ -26,10 +31,13 @@ struct ServerLink::Shared
 };
 
 ServerLink::ServerLink(std::function<void()> changed)
-    : m_changed(std::move(changed)), m_port(AppConfig::LoadInt("serverPort", M3Net::kDefaultPort)),
-      m_text("Looking for the server..."),
+    : m_changed(std::move(changed)), m_text("Looking for the server..."),
       m_shared(std::make_shared<Shared>()), m_timer(this)
 {
+    std::string host;
+    int port = 0;
+    m_address = M3Net::ReadAddress(AppConfig::LoadString("server"), host, port)
+                    ? Join(host, port) : Join(kThisPC, AppConfig::LoadInt("serverPort", M3Net::kDefaultPort));
     Bind(wxEVT_TIMER, &ServerLink::OnTimer, this);
 }
 
@@ -53,11 +61,98 @@ bool ServerLink::HaveIdentity(wxString& why)
     return true;
 }
 
-ServerLink::Answer ServerLink::Ask(const Identity& me, int port)
+ServerLink::Answer ServerLink::Ask(const Identity& me, const std::string& address, const std::string& expected)
 {
-    Answer a;
-    a.result = RemoteJobRunner::Ask(me, kHost, port, a.info, a.fingerprint, a.error);
+    auto at = [&](const std::string& where)
+    {
+        Answer a;
+        std::string host;
+        int port = 0;
+        a.asked = address;
+        a.address = where;
+        if (M3Net::ReadAddress(where, host, port)) a.result = RemoteJobRunner::Ask(me, host, port, a.info, a.fingerprint, a.error);
+        return a;
+    };
+    Answer a = at(address);
+    const bool gone = a.result == RemoteJobRunner::Answer::Nobody || (a.result == RemoteJobRunner::Answer::Ok && a.fingerprint != expected);
+    if (expected.empty() || !gone) return a;
+    // The one we know isn't there. Routers hand out new addresses now and then.
+    for (const M3Net::FoundServer& f : M3Net::FindServers())
+        if (f.fingerprint == expected && Join(f.host, f.port) != address)
+        {
+            Answer moved = at(Join(f.host, f.port));
+            if (moved.result == RemoteJobRunner::Answer::Ok && moved.fingerprint == expected) return moved;
+        }
     return a;
+}
+
+std::string ServerLink::Expected() const
+{
+    if (m_known) for (const Peer& p : m_known->All()) if (p.address == m_address) return p.fingerprint;
+    return {};
+}
+
+void ServerLink::Remember(const std::string& fingerprint, const std::string& name)
+{
+    // Best effort: if it can't be saved, we look for the server again next time.
+    std::string error;
+    for (Peer p : m_known->All())
+    {
+        const bool it = p.fingerprint == fingerprint;
+        if (it ? p.address == m_address && p.name == name : p.address != m_address) continue;
+        p.address = it ? m_address : std::string();   // an address belongs to one
+        if (it) p.name = name;
+        m_known->Put(p, error);
+    }
+}
+
+bool ServerLink::Use(const wxString& address)
+{
+    std::string host;
+    int port = 0;
+    if (!M3Net::ReadAddress(std::string(address.utf8_str()), host, port)) return false;
+    if (host == "localhost") host = kThisPC;
+    m_address = Join(host, port);
+    AppConfig::SaveString("server", m_address);
+    m_state = State::Checking;
+    m_text = "Looking for the server...";
+    m_asked = {};
+    if (m_changed) m_changed();
+    return true;
+}
+
+void ServerLink::Look(const std::shared_ptr<bool>& alive, std::function<void(std::vector<Candidate>)> done)
+{
+    wxString why;
+    if (!HaveIdentity(why)) return done({});
+    std::thread([me = m_me, known = m_known->All(), local = Join(kThisPC, AppConfig::LoadInt("serverPort", M3Net::kDefaultPort)),
+                 weak = std::weak_ptr<bool>(alive), done = std::move(done)]
+    {
+        std::vector<Candidate> list;
+        std::vector<std::string> seen;   // fingerprints
+        auto isKnown = [&](const std::string& fp) { return std::any_of(known.begin(), known.end(), [&](const Peer& p) { return p.fingerprint == fp; }); };
+        // One here that keeps to this PC doesn't answer on the network.
+        const Answer here = Ask(*me, local, "");
+        if (here.result == RemoteJobRunner::Answer::Ok)
+        {
+            list.push_back({ here.info.name, local, true, isKnown(here.fingerprint), true });
+            seen.push_back(here.fingerprint);
+        }
+        for (const M3Net::FoundServer& f : M3Net::FindServers(1000))
+        {
+            if (std::find(seen.begin(), seen.end(), f.fingerprint) != seen.end()) continue;
+            list.push_back({ f.name, Join(f.host, f.port), f.thisPC, isKnown(f.fingerprint), true });
+            seen.push_back(f.fingerprint);
+        }
+        for (const Peer& p : known)
+        {
+            if (p.address.empty() || std::find(seen.begin(), seen.end(), p.fingerprint) != seen.end()) continue;
+            // Not found by asking around; it may still be there (another subnet, a VPN).
+            const Answer a = Ask(*me, p.address, "");
+            list.push_back({ p.name, p.address, OnThisPC(p.address), true, a.result == RemoteJobRunner::Answer::Ok && a.fingerprint == p.fingerprint });
+        }
+        if (wxTheApp) wxTheApp->CallAfter([weak, done, list] { if (weak.lock()) done(list); });
+    }).detach();
 }
 
 bool ServerLink::Judge(const Answer& a, wxString& why)
@@ -65,15 +160,23 @@ bool ServerLink::Judge(const Answer& a, wxString& why)
     using Result = RemoteJobRunner::Answer;
     const State    oldState = m_state;
     const wxString oldText = m_text;
-    const wxString name = a.info.name.empty() ? wxString("The server") : wxString::FromUTF8(a.info.name.c_str());
+    const std::string expected = Expected();
+    // What to call it: its own word for itself, else what we knew it as.
+    wxString name = W(a.info.name);
+    if (name.empty() && !expected.empty()) if (const auto p = m_known->Find(expected)) name = W(p->name);
+    if (name.empty()) name = "The server";
     auto runs = [&a](SimJob::Type t)
     { return std::find(a.info.jobs.begin(), a.info.jobs.end(), SimJob::Info(t).name) != a.info.jobs.end(); };
 
     m_state = State::NotReady;
     if (a.result == Result::Nobody)
     {
-        m_text = "No server is running on this PC";
-        why = "No Mould3r Compute Server is running on this PC. Start Mould3rServer.exe, then try again.";
+        const bool here = OnThisPC(m_address);
+        m_text = here ? wxString("No server is running on this PC")
+                      : (expected.empty() ? W(m_address) : name) + " isn't answering";
+        why = here ? wxString("No Mould3r Compute Server is running on this PC. Start Mould3rServer.exe, then try again.")
+                   : (expected.empty() ? wxString("Nothing is answering at ") : name + " isn't answering at ") + W(m_address) +
+                     ". Is that PC on, is Mould3r Compute Server running there, and does it allow other PCs?";
     }
     else if (a.result != Result::Ok)
     {
@@ -84,11 +187,9 @@ bool ServerLink::Judge(const Answer& a, wxString& why)
     else if (!m_known->Find(a.fingerprint))
     {
         m_state = State::NotPaired;
-        const std::string address = std::string(kHost) + ":" + std::to_string(m_port);
-        const std::vector<Peer> known = m_known->All();
-        const bool replaced = std::any_of(known.begin(), known.end(), [&](const Peer& p) { return p.address == address; });
+        const bool replaced = !expected.empty();
         m_text = replaced ? wxString("This isn't the server you paired with") : name + " isn't paired yet";
-        why = replaced ? wxString("This isn't the server Mould3r was paired with before. Pair again only if you reset or reinstalled it.")
+        why = replaced ? wxString("This isn't the server Mould3r was paired with at this address. Pair again only if you reset or replaced it.")
                        : name + " only takes jobs from apps it is paired with.";
     }
     else if (!a.info.paired)
@@ -107,7 +208,16 @@ bool ServerLink::Judge(const Answer& a, wxString& why)
         m_state = State::Ready;
         m_text = name + " is ready";
         why.clear();
-        m_runner = std::make_shared<RemoteJobRunner>(m_me, a.info.name.empty() ? "the server" : a.info.name, kHost, m_port, a.fingerprint);
+        if (a.address != m_address)   // it has moved
+        {
+            m_address = a.address;
+            AppConfig::SaveString("server", m_address);
+        }
+        Remember(a.fingerprint, a.info.name);
+        std::string host;
+        int port = 0;
+        M3Net::ReadAddress(m_address, host, port);
+        m_runner = std::make_shared<RemoteJobRunner>(m_me, a.info.name.empty() ? "the server" : a.info.name, host, port, a.fingerprint);
     }
     if ((m_state != oldState || m_text != oldText) && m_changed) m_changed();
     return m_state == State::Ready;
@@ -115,7 +225,7 @@ bool ServerLink::Judge(const Answer& a, wxString& why)
 
 bool ServerLink::Check(wxString& why)
 {
-    return HaveIdentity(why) && Judge(Ask(*m_me, m_port), why);
+    return HaveIdentity(why) && Judge(Ask(*m_me, m_address, Expected()), why);
 }
 
 bool ServerLink::Pair(const wxString& code, wxString& why)
@@ -123,14 +233,14 @@ bool ServerLink::Pair(const wxString& code, wxString& why)
     if (!HaveIdentity(why)) return false;
     Peer server;
     std::string error;
-    bool ok = RemoteJobRunner::Pair(*m_me, kHost, m_port, std::string(code.utf8_str()), std::string(wxGetHostName().utf8_str()), server, error);
+    std::string host;
+    int port = 0;
+    bool ok = M3Net::ReadAddress(m_address, host, port) &&
+              RemoteJobRunner::Pair(*m_me, host, port, std::string(code.utf8_str()), std::string(wxGetHostName().utf8_str()), server, error);
     if (ok)
     {
-        // It takes the place of the one that was there before.
-        for (const Peer& p : m_known->All())
-            if (p.address == server.address && p.fingerprint != server.fingerprint) m_known->Remove(p.fingerprint, error);
-        error.clear();
         ok = m_known->Put(server, error);
+        if (ok) Remember(server.fingerprint, server.name);   // whoever was at this address before isn't now
     }
     why = wxString::FromUTF8(error.c_str());
     m_asked = {};   // show it soon
@@ -160,9 +270,9 @@ void ServerLink::OnTimer(wxTimerEvent&)
             m_shared->asking = true;
             try
             {
-                std::thread([shared = m_shared, me = m_me, port = m_port]
+                std::thread([shared = m_shared, me = m_me, address = m_address, expected = Expected()]
                 {
-                    Answer a = Ask(*me, port);
+                    Answer a = Ask(*me, address, expected);
                     std::lock_guard<std::mutex> l(shared->mu);
                     shared->answer = std::move(a);
                     shared->asking = false;
@@ -172,5 +282,5 @@ void ServerLink::OnTimer(wxTimerEvent&)
         }
     }
     wxString why;
-    if (answer) Judge(*answer, why);
+    if (answer && answer->asked == m_address) Judge(*answer, why);   // (else another was chosen meanwhile)
 }

@@ -1697,12 +1697,12 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
         bs->Add(mutedText("Run on:"), 0, wxLEFT | wxRIGHT | wxTOP, 10);
         wxArrayString places;   // in RunOn order
         places.Add("This PC");
-        places.Add("Compute server on this PC");
+        places.Add("Compute server");
         m_flow3dRunOnChoice = new wxChoice(body, wxID_ANY, wxDefaultPosition, wxDefaultSize, places);
         m_flow3dRunOnChoice->SetSelection(AppConfig::LoadString("run3DOn") == "server" ? RunOnServer : RunOnThisPC);
         m_flow3dRunOnChoice->SetToolTip(
             "Where 3D meshing and fills are computed: in Mould3r's own worker process, or by "
-            "the Mould3r Compute Server. The mesher and solver are the same in both.");
+            "a Mould3r Compute Server, here or on another PC. The mesher and solver are the same in both.");
         m_flow3dRunOnChoice->Bind(wxEVT_CHOICE, [this](wxCommandEvent&)
         {
             AppConfig::SaveString("run3DOn", m_flow3dRunOnChoice->GetSelection() == RunOnServer ? "server" : "thisPC");
@@ -1711,17 +1711,18 @@ wxPanel* PreviewPanel::BuildSimPanel(wxWindow* parent)
         bs->Add(m_flow3dRunOnChoice, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
         m_flow3dServerText = mutedText(" ");
         bs->Add(m_flow3dServerText, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
-        m_flow3dPairBtn = new RoundedButton(body, wxID_ANY, "Pair...", wxDefaultPosition, wxSize(-1, 26));
-        m_flow3dPairBtn->SetBackgroundColour(Style::BtnSecondary);
-        m_flow3dPairBtn->SetForegroundColour(Style::TextPrimary);
-        m_flow3dPairBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&)
+        auto serverButton = [&](const wxString& label, const wxColour& colour)
         {
-            wxString why;
-            bool ready = false;
-            { wxBusyCursor busy; ready = m_serverLink->Check(why); }
-            if (!ready && m_serverLink->GetState() == ServerLink::State::NotPaired) PairWithServer(why);
-        });
-        bs->Add(m_flow3dPairBtn, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+            auto* b = new RoundedButton(body, wxID_ANY, label, wxDefaultPosition, wxSize(-1, 26));
+            b->SetBackgroundColour(colour);
+            b->SetForegroundColour(Style::TextPrimary);
+            bs->Add(b, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
+            return b;
+        };
+        m_flow3dPairBtn = serverButton("Pair...", Style::BtnSecondary);
+        m_flow3dPairBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { PairIfNeeded(); });
+        m_flow3dServerBtn = serverButton("Choose server...", Style::BtnSmall);
+        m_flow3dServerBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ChooseServer(); });
         m_serverLink = std::make_unique<ServerLink>([this] { ShowServerState(); });
         ShowServerState();
 
