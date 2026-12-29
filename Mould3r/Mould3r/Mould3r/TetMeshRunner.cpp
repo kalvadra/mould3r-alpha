@@ -1,205 +1,204 @@
 // TetMeshRunner.cpp — see TetMeshRunner.h.
 #include "TetMeshRunner.h"   // wx first
 
-#include <wx/process.h>
 #include <wx/progdlg.h>
 #include <wx/stdpaths.h>
 #include <wx/utils.h>
 
-#ifdef __WXMSW__
-#include <wx/msw/wrapwin.h>  // windows.h with wx's macro guards (job object)
-#endif
-
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
-#include <system_error>
+#include <functional>
+#include <string>
 
-#include "MeshWorker.h"      // kMeshWorkerSwitch
+#include "Fill3DJob.h"
+#include "LocalJobRunner.h"
 
 namespace fs = std::filesystem;
 
 namespace
 {
-    // The worker process; OnTerminate is delivered through the event loop.
-    class WorkerProcess : public wxProcess
-    {
-    public:
-        WorkerProcess() : wxProcess(wxPROCESS_DEFAULT) {}
-        void OnTerminate(int /*pid*/, int status) override
-        {
-            m_exitCode = status;
-            m_done = true;
-        }
-        bool Done() const { return m_done; }
-        int  ExitCode() const { return m_exitCode; }
+    wxString U(const std::string& utf8) { return wxString::FromUTF8(utf8.c_str()); }
 
-    private:
-        bool m_done = false;
-        int  m_exitCode = 0;
+    // A fresh pair of files in "<per-user local data>/<folder>".
+    SimJob::Files NewJobFiles(const wchar_t* folder)
+    {
+        static std::atomic<unsigned> counter{ 0 };
+        const wxString stem = wxString::Format("job-%lu-%u", wxGetProcessId(), ++counter);
+        return SimJob::Files(fs::path(wxStandardPaths::Get().GetUserLocalDataDir().ToStdWstring()) / folder,
+                             stem.ToStdString());
+    }
+
+    // The dialog for a running job, called ~20 times a second with its latest
+    // status. False means the user pressed Cancel.
+    using ShowStatus = std::function<bool(wxProgressDialog&, const SimJob::Status&)>;
+
+    struct Ending
+    {
+        enum class Kind { Finished, Cancelled, Failed, NotStarted } kind = Kind::NotStarted;
+        wxString detail;      // Failed / NotStarted: why
+        int      exitCode = 0;
     };
 
-#ifdef __WXMSW__
-    // One job object for the app's lifetime: every worker is assigned to it,
-    // and KILL_ON_JOB_CLOSE ends them all when Mould3r exits (even by crash,
-    // since the OS closes the handle).
-    HANDLE WorkerJob()
+    // Run the job in `files` (its input already written) to its end, behind a
+    // progress dialog of `range` steps. The one place a job is waited for,
+    // whatever it is and wherever it runs. On return the output file is there
+    // (Finished) and both files are the caller's to remove; in every other case
+    // they have been cleaned up, except the input of a job that failed.
+    Ending RunJob(wxWindow* parent, SimJob::Runner& runner, SimJob::Type type, const SimJob::Files& files,
+                  const wxString& title, const wxString& text, int range, long style, const ShowStatus& show)
     {
-        static HANDLE job = []
+        Ending end;
+        std::string err;
+        std::unique_ptr<SimJob::Job> job = runner.Start(type, files, err);
+        if (!job)
         {
-            HANDLE j = ::CreateJobObjectW(nullptr, nullptr);
-            if (j)
+            files.RemoveAll();
+            end.detail = U(err);
+            return end;
+        }
+
+        SimJob::Status st;
+        {
+            wxProgressDialog prog(title, text, range, parent,
+                                  wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_ELAPSED_TIME | style);
+            bool cancelled = false;
+            while (st = job->Poll(), !SimJob::Ended(st.state))
             {
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
-                li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                ::SetInformationJobObject(j, JobObjectExtendedLimitInformation, &li, sizeof(li));
+                if (!cancelled)
+                {
+                    const bool go = st.state == SimJob::State::Pending ? prog.Pulse(U(st.detail)) : show(prog, st);
+                    if (!go)
+                    {
+                        cancelled = true;
+                        job->Cancel();
+                        prog.Pulse("Stopping...");
+                    }
+                }
+                if (wxTheApp) wxTheApp->Yield(true);   // keep the dialog painted
+                wxMilliSleep(50);
             }
-            return j;
-        }();
-        return job;
-    }
-
-    void AttachToWorkerJob(long pid)
-    {
-        HANDLE job = WorkerJob();
-        if (!job || pid <= 0) return;
-        HANDLE hp = ::OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD)pid);
-        if (hp)
-        {
-            ::AssignProcessToJobObject(job, hp);
-            ::CloseHandle(hp);
         }
-    }
-#endif
 
-    // Common Windows exit codes of a crashed process, for the message.
-    wxString DescribeExitCode(int code)
-    {
-        const unsigned u = (unsigned)code;
-        switch (u)
+        end.exitCode = st.exitCode;
+        switch (st.state)
         {
-        case 0xC0000005u: return "access violation";
-        case 0xC00000FDu: return "stack overflow";
-        case 0xC0000409u: return "fast-fail / abort";
-        case 0xC0000017u: return "out of memory";
-        case 0xE06D7363u: return "unhandled C++ exception";
-        default: break;
+        case SimJob::State::Finished:
+            end.kind = Ending::Kind::Finished;
+            break;
+        case SimJob::State::Cancelled:
+            end.kind = Ending::Kind::Cancelled;
+            files.RemoveAll();
+            break;
+        default:
+            // Keep the input, so the run can be reproduced with
+            // "Mould3r.exe <worker switch> <in> <out>".
+            end.kind = Ending::Kind::Failed;
+            end.detail = U(st.detail) + "\n\nIts input was kept for diagnosis:\n" + wxString(files.in.wstring());
+            files.RemoveOutput();
+            break;
         }
-        if (u >= 0xC0000000u) return "unhandled exception";
-        return "exited without writing a result";
-    }
-
-    fs::path JobDirectory()
-    {
-        // Per-user local data ("%LOCALAPPDATA%\Mould3r" on Windows).
-        fs::path dir = fs::path(wxStandardPaths::Get().GetUserLocalDataDir().ToStdWstring()) / L"mesh";
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        return dir;
+        return end;
     }
 } // namespace
 
-TetMeshOutcome RunTetMeshJobModal(wxWindow* parent, const TetMesh::Surface& surface,
+SimJob::Runner& ThisPC()
+{
+    static LocalJobRunner runner(fs::path(wxStandardPaths::Get().GetExecutablePath().ToStdWstring()));
+    return runner;
+}
+
+TetMeshOutcome RunTetMeshJobModal(wxWindow* parent, SimJob::Runner& runner, const TetMesh::Surface& surface,
                                   const TetMesh::Params& params, const wxString& title)
 {
+    using Kind = TetMeshOutcome::Kind;
     TetMeshOutcome out;
     const auto t0 = std::chrono::steady_clock::now();
-    auto elapsed = [&t0] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
 
-    // ---- Job files ----------------------------------------------------------
-    static std::atomic<unsigned> counter{ 0 };
-    const fs::path dir = JobDirectory();
-    const std::wstring stem = wxString::Format("job-%lu-%u", wxGetProcessId(), ++counter).ToStdWstring();
-    const fs::path inPath = dir / (stem + L".in");
-    const fs::path outPath = dir / (stem + L".out");
-    std::error_code ec;
-    fs::remove(outPath, ec);
-
+    const SimJob::Files files = NewJobFiles(L"mesh");
     std::string err;
-    if (!TetMesh::WriteJobInput(inPath, surface, params, err))
+    if (!TetMesh::WriteJobInput(files.in, surface, params, err))
     {
-        out.kind = TetMeshOutcome::Kind::LaunchFailed;
-        out.detail = wxString::FromUTF8(err.c_str()) + "\n\n" + wxString(inPath.wstring());
+        files.RemoveAll();
+        out.detail = U(err) + "\n\n" + wxString(files.in.wstring());
+        return out;   // LaunchFailed
+    }
+
+    const Ending end = RunJob(parent, runner, SimJob::Type::MeshTet, files, title,
+                              "Building the tetrahedral mesh...", 100, 0,
+                              [](wxProgressDialog& prog, const SimJob::Status&)
+                              { return prog.Pulse("Building the tetrahedral mesh..."); });
+    out.exitCode = end.exitCode;
+    out.detail = end.detail;
+    out.wallSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (end.kind != Ending::Kind::Finished)
+    {
+        out.kind = end.kind == Ending::Kind::Cancelled ? Kind::Cancelled
+                 : end.kind == Ending::Kind::Failed    ? Kind::Crashed
+                                                       : Kind::LaunchFailed;
         return out;
     }
 
-    // ---- Launch this executable as the worker -------------------------------
-    const wxString exe = wxStandardPaths::Get().GetExecutablePath();
-    const wxString sw(kMeshWorkerSwitch), in(inPath.wstring()), outp(outPath.wstring());
-    const wchar_t* argv[] = { exe.wc_str(), sw.wc_str(), in.wc_str(), outp.wc_str(), nullptr };
-
-    auto* proc = new WorkerProcess();
-    const long pid = wxExecute(argv, wxEXEC_ASYNC | wxEXEC_HIDE_CONSOLE, proc);
-    if (pid <= 0)
+    if (!TetMesh::ReadJobOutput(files.out, out.result, err))
     {
-        delete proc;   // never started, so wx holds no reference to it
-        fs::remove(inPath, ec);
-        out.kind = TetMeshOutcome::Kind::LaunchFailed;
-        out.detail = "Couldn't start the meshing worker (" + exe + ").";
-        return out;
-    }
-#ifdef __WXMSW__
-    AttachToWorkerJob(pid);
-#endif
-
-    // ---- Wait, with Cancel ----------------------------------------------------
-    bool cancelled = false;
-    {
-        wxProgressDialog prog(title, "Building the tetrahedral mesh...", 100, parent,
-                              wxPD_APP_MODAL | wxPD_CAN_ABORT | wxPD_ELAPSED_TIME);
-        while (!proc->Done())
-        {
-            if (!cancelled && !prog.Pulse())
-            {
-                cancelled = true;
-                wxProcess::Kill(pid, wxSIGKILL);
-                prog.Pulse("Stopping...");
-            }
-            // Deliver the worker's termination (and keep the dialog painted).
-            if (wxTheApp) wxTheApp->Yield(true);
-            wxMilliSleep(50);
-        }
-    }
-    out.exitCode = proc->ExitCode();
-    delete proc;   // wx is done with it once OnTerminate has run
-    out.wallSeconds = elapsed();
-
-    // ---- Interpret ---------------------------------------------------------------
-    if (cancelled)
-    {
-        out.kind = TetMeshOutcome::Kind::Cancelled;
-        fs::remove(inPath, ec);
-        fs::remove(outPath, ec);
-        fs::path part = outPath;
-        part += ".part";
-        fs::remove(part, ec);
-        return out;
-    }
-
-    if (!fs::exists(outPath, ec))
-    {
-        // No result: the worker died. Keep the input so the run can be
-        // reproduced with "Mould3r.exe --mesh-worker <in> <out>".
-        out.kind = TetMeshOutcome::Kind::Crashed;
-        out.detail = wxString::Format("The meshing worker stopped unexpectedly (%s, exit code 0x%08X).",
-                                      DescribeExitCode(out.exitCode), (unsigned)out.exitCode) +
-                     "\n\nIts input was kept for diagnosis:\n" + wxString(inPath.wstring());
-        return out;
-    }
-
-    if (!TetMesh::ReadJobOutput(outPath, out.result, err))
-    {
-        out.kind = TetMeshOutcome::Kind::Failed;
-        out.detail = wxString::FromUTF8(err.c_str());
+        out.kind = Kind::Failed;
+        out.detail = U(err);
     }
     else if (out.result.status == TetMesh::StatusOk)
-        out.kind = TetMeshOutcome::Kind::Ok;
+        out.kind = Kind::Ok;
     else
     {
-        out.kind = TetMeshOutcome::Kind::Failed;
-        out.detail = wxString::FromUTF8(out.result.message.c_str());
+        out.kind = Kind::Failed;
+        out.detail = U(out.result.message);
     }
-    fs::remove(inPath, ec);
-    fs::remove(outPath, ec);
+    files.RemoveAll();
     return out;
+}
+
+Flow3D::FillResult RunFill3DJobModal(wxWindow* parent, SimJob::Runner& runner, const TetMesh::Mesh& mesh,
+                                     const Flow3D::Boundary& boundary, const Flow3D::FillSetup& setup,
+                                     const wxString& title)
+{
+    Flow3D::FillResult r;
+    const SimJob::Files files = NewJobFiles(L"fill");
+    std::string err;
+    {
+        wxBusyCursor busy;
+        if (!Flow3D::WriteFillInput(files.in, mesh, boundary, setup, err))
+        {
+            files.RemoveAll();
+            r.message = err + "\n\n" + std::string(wxString(files.in.wstring()).utf8_str());
+            return r;
+        }
+    }
+
+    const bool packs = setup.pack.enabled && setup.thermal.enabled;
+    int permille = 0;
+    const Ending end = RunJob(parent, runner, SimJob::Type::Fill3D, files, title,
+                              "Filling the 3D mesh...", 1000, wxPD_REMAINING_TIME,
+                              [&permille, packs](wxProgressDialog& prog, const SimJob::Status& st)
+    {
+        permille = std::max(permille, (int)std::lround(1000.0 * std::clamp(st.fraction, 0.0, 1.0)));
+        return prog.Update(std::min(999, permille),
+                           packs && permille > 500
+                               ? wxString::Format("Packing and cooling... (t = %.2f s)", st.simTimeS)
+                               : wxString::Format("Filling the 3D mesh... (t = %.3f s)", st.simTimeS));
+    });
+    if (end.kind != Ending::Kind::Finished)
+    {
+        r.cancelled = end.kind == Ending::Kind::Cancelled;
+        r.message = std::string(end.detail.utf8_str());
+        return r;
+    }
+
+    wxBusyCursor busy;
+    if (!Flow3D::ReadFillOutput(files.out, mesh, boundary, setup, r, err))
+    {
+        r = Flow3D::FillResult{};
+        r.message = err;
+    }
+    files.RemoveAll();
+    return r;
 }
