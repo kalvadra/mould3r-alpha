@@ -1,0 +1,3 @@
+[submodule "mould3r-core"]
+	path = mould3r-core
+	url = https://github.com/kalvadra/mould3r-core
